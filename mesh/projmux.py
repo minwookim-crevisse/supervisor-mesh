@@ -6,7 +6,7 @@ targets, D84) and its phase is `Running`. There is no `role-<role>` name fallbac
 and never on the label alone (several repos can share one projmux project).
 
 Flags pinned from `projmux --help` (0.18.0), read-only:
-  get agents [-o json]                 -> {"items": [agent]}  agent: metadata.{uid,name,labels.role},
+  get agents [-o json]                 -> {"items": [agent]}  agent: metadata.{uid,name,labels.role,ownerRef},
                                           spec.workspace.cwd, status.{phase,paneRef}
   get panes -A -o json                 -> {"items": [pane]}   pane: metadata.uid, status.activation.{agentUID,runtimeID,
                                           claude.process.pid}
@@ -54,6 +54,7 @@ class Agent:
     worker_of: str | None = None  # metadata.labels.worker-of: the lead role that spawned this worker (D102)
     interaction: str | None = None  # status.interaction.kind
     activity_at: str | None = None  # the newest of status.interaction / progress observedAt, lastTransitionAt (D102)
+    window_uid: str | None = None  # metadata.ownerRef.uid when its kind is Window (D128: the resume hint's `-w`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,6 +156,7 @@ class Projmux:
                     worker_of if isinstance(worker_of, str) and worker_of else None,
                     _str(_obj(status, "interaction").get("kind")) or None,
                     max((s for s in stamps if s), key=_instant, default=None),
+                    _window(meta),
                 )
             )
         return tuple(out)
@@ -241,6 +243,11 @@ def instant(stamp: str | None) -> float | None:
 
 def _instant(stamp: str) -> float:
     return instant(stamp) or 0.0
+
+
+def _window(meta: dict) -> str | None:
+    owner = _obj(meta, "ownerRef")
+    return _str(owner.get("uid")) or None if owner.get("kind") == "Window" else None
 
 
 def _obj(d: dict, key: str) -> dict:

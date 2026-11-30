@@ -10,6 +10,9 @@ import json
 
 TS_FAIL_IF_OUTPUT = ("0 modules, 0 dependencies cruised", "No test files found")
 FAIL_IF_OUTPUT = {"ts": TS_FAIL_IF_OUTPUT}
+# D130 stage 4 (PM ruling Q3): written only when the operator explicitly chose stack none. A comment: outside the verify
+# hash, no state field
+STACK_NONE_LINE = "# stack: none"
 
 _HEAD = """# supervisor-mesh project config (written once by mesh_init; edit freely). Read with tomllib.
 operator_channel = "terminal"
@@ -51,4 +54,5 @@ timeout_s = 1800
 def config_toml(stack: str | None) -> str:
     patterns = FAIL_IF_OUTPUT.get(stack or "", ())
     fail = f"fail_if_output = [{', '.join(json.dumps(p) for p in patterns)}]\n" if patterns else ""
-    return _HEAD + _VERIFY.format(fail=fail)
+    head = _HEAD.replace("\n", f"\n{STACK_NONE_LINE}\n", 1) if stack == "none" else _HEAD
+    return head + _VERIFY.format(fail=fail)

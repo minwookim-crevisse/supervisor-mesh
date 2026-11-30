@@ -483,10 +483,12 @@ def _root(ctx: Context) -> Path:
 
 @tool(
     "mesh_status",
-    "Items by state, live leads (role and presence), pending actions, your identity, which D87 companion plugins "
-    "are installed, the hook launcher's health (ok | missing | stale | not_executable) and the last recorded "
+    "Items by state, live leads (role, presence and agent uids), pending actions, your identity, which D87 companion "
+    "plugins are installed, the hook launcher's health (ok | missing | stale | not_executable) and the last recorded "
     "operator event (id, seq), scope overlaps between active items (D94) and stalls with who to nudge (D102); with "
-    "metrics=true also the D90 counters. Read-only; works for any caller.",
+    "metrics=true also the D90 counters. Then the AGENTS.md role list (roles), the pinned PM (pm: uid, running) and "
+    "whether the PM's Claude session changed (pm_session: context same | reset | unknown, since_event, "
+    "unused_events; D127). Read-only; works for any caller.",
     StatusArgs,
     "any",
     read_only=True,
@@ -513,13 +515,24 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         doc = ctx.store.read().doc
     except NotInitialized:
         doc = None
-    live = None
+    live: dict[str, tuple[str, ...]] | None = None
     if isinstance(agents, tuple):
-        live = frozenset(a.role for a in ctx.pmx.live_members(ctx.root, agents=agents) if a.role != "pm")
+        live = {}
+        for a in ctx.pmx.live_members(ctx.root, agents=agents):
+            if a.role != "pm":
+                live[a.role] = (*live.get(a.role, ()), a.uid)
+    live_hash = None
+    if view.pm_pin(doc, agents if isinstance(agents, tuple) else None)[1]:  # R3: only a pinned PM that is Running
+        try:
+            session, _ = ctx.pmx.claude_session(doc.pm_uid)
+        except ProjmuxUnavailable:
+            session = None  # a diagnostic: `unknown`, never a refusal
+        live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)
     return view.Snapshot(
         caller=caller,
         doc=doc,
         live=live,
+        agents=agents if isinstance(agents, tuple) else None,
         companions=companions.present(_home(ctx.env), ctx.root) if ctx.root else {},
         launcher=init.launcher_health(ctx.root, PLUGIN_ROOT) if ctx.root else "missing",
         events=tuple(ctx.store.operator_events()) if doc is not None else (),
@@ -527,20 +540,36 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         if doc and ctx.root and live is not None
         else (),
         metrics=want_metrics,
+        roles=init.project_roles(ctx.root) if ctx.root else (),
+        pm_live_hash=live_hash,
+        handoff_mtime=_mtime(ctx.root / HANDOFF) if ctx.root else None,
+        now=ctx.clock(),
+        onboarding=init.onboarding_facts(ctx.root, verify.child_env(ctx.env)) if ctx.root else None,
     )
+
+
+HANDOFF = "docs/handoff.md"  # D129: the PM's handoff note
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime if path.is_file() else None
+    except OSError:
+        return None
 
 
 @tool(
     "mesh_metrics",
     "The D90 counters from recorded history: entries into rework per item, PASS reversals (verified or closed -> "
-    "rework) and operator interventions (operator events; receipts never count). Indicative only, never a gate. "
-    "Read-only; works for any caller.",
+    "rework), operator interventions (operator events; receipts never count) and PM session changes across operator "
+    "events (pm_context_resets, D127). Indicative only, never a gate. Read-only; works for any caller.",
     NoToolArgs,
     "any",
     read_only=True,
 )
 def mesh_metrics(ctx: Context, args: NoToolArgs) -> dict:
-    return metrics.counters(ctx.store.read().doc, ctx.store.operator_events())
+    doc = ctx.store.read().doc
+    return {**metrics.counters(doc, ctx.store.operator_events()), "pm_context_resets": metrics.context_resets(doc)}
 
 
 def _home(env: Mapping[str, str]) -> Path | None:

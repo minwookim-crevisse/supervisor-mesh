@@ -432,7 +432,7 @@ class WiredToolsOverStdioTests(McpCase):
         self.fakes.agent("be-uid", "backend", self.project, pane="pane-be", tmux_id="%1")
         s = self.start(caller="pm:pm-uid", extra_env={"PMX_INTERNAL_ACTIVATION_PANE_UID": "pane-pm"})
         status = s.call("mesh_status")["structuredContent"]
-        self.assertEqual(status["leads"], [{"role": "backend", "present": True}])
+        self.assertEqual(status["leads"], [{"role": "backend", "present": True, "uids": ["be-uid"]}])
         sent = s.call("work_dispatch", {"item_id": "WO-0001"})["structuredContent"]
         self.assertEqual(sent["dispatch"]["sent"], True, sent)
         ev = self.store.record_operator_event("run /compact", "2026-11-18T00:00:00Z").id

@@ -3,7 +3,7 @@ name: init
 description: Scaffold the primed 4-pillar harness (instruction / constraint / feedback-loop / knowledge) into the current project. Idempotent and non-destructive.
 disable-model-invocation: true
 argument-hint: "[ts|python|none]"
-allowed-tools: Read Edit Bash(python3:*) Bash(ls:*) Bash(test:*) Bash(cat:*)
+allowed-tools: Read Edit mcp__plugin_supervisor-mesh_supervisor-mesh__mesh_status mcp__plugin_supervisor-mesh_supervisor-mesh__mesh_init Bash(python3:*) Bash(ls:*) Bash(test:*) Bash(cat:*)
 ---
 
 # supervisor-mesh: init
@@ -11,6 +11,12 @@ allowed-tools: Read Edit Bash(python3:*) Bash(ls:*) Bash(test:*) Bash(cat:*)
 Scaffold the harness 4 pillars into the CURRENT project (`${CLAUDE_PROJECT_DIR}`). IDEMPOTENT: an existing file is never overwritten — known files are merged additively, everything else is skipped and reported.
 
 Templates are **primed**: transferable discipline is pre-filled as opinionated defaults with `why:` comments; only project facts are left as `<...>` blanks (Part B).
+
+## Preflight
+If the `supervisor-mesh` MCP tools (`mcp__plugin_supervisor-mesh_supervisor-mesh__*`) are absent in this session (the plugin was installed after this pane started), tell the operator to run `/reload-plugins` first, before anything else, and stop.
+
+## Already initialized: resume (D130)
+On a project that is already initialized (`.mesh/state.json` exists), call `mesh_status` first and resume at the first unfinished stage it names (`onboarding.stage`, `onboarding.next_hint`): scaffold, reference, understand, stack, part_b, roles, first_commit, first_goal. It writes nothing until that stage's own apply (a dry run first where the stage has one). One decision per question, recommended option first; never decide for the operator.
 
 ## Preferred: the supervisor-mesh MCP server
 When the `supervisor-mesh` MCP server is connected (`/mcp`), run init through `mesh_init` (`mcp__plugin_supervisor-mesh_supervisor-mesh__mesh_init`). It runs the same scaffold as the steps below and also bootstraps `.mesh/` (state, config, the `.mesh/bin/mesh` launcher, the PM-pane `UserPromptSubmit` operator-event hook and the `permissions.deny` rules for the hook command and for `Write`/`Edit` on `.mesh/state.json`, `.mesh/events.jsonl` and `.mesh/refusals.jsonl` (`.mesh/config.toml` stays editable; an older `.mesh/**` pair written by mesh is replaced) merged into `.claude/settings.json`; for stack `ts` the config carries the `fail_if_output` defaults) and imports an existing `docs/tracker.md` once as legacy rows (raw text kept, never verified, the file untouched).
@@ -36,7 +42,7 @@ CLI fallback with the same behaviour: `.mesh/bin/mesh mesh_init --stack <stack>`
 4. **Show the captured script output** (CREATE / MERGE / SKIP per file + summary line) to the operator verbatim. That output is the evidence; do not paraphrase it into "done".
 5. **Part B checklist.** Point the operator at `docs/harness/part-b-checklist.md`: project name, role list, ship role, production data anchor, data boundary globs, domain terms, test runner, audit invariants. NEVER invent these values — ask, or leave the `<...>` blank.
 6. **Companions (detect, never install).** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/init/companions.py"` and report its lines (`companion <name>: installed|missing`) for the recommended companions: a spec/brainstorm tool (`ready`, `office-hours`), plan reviews (`plan-eng-review`), `karpathy-guidelines`. Do not read, cat or print the plugin registry or any other user config yourself — the helper checks presence by name only and prints nothing else. For missing ones, say where they come from; do not copy or install them. This helper and these steps never install anything; installing the D88 companions is only the separate, operator-approved `companions_install` call above.
-7. **Next step.** Shape the spec with the companion spec tool (if any) → fill Part B → `/supervisor-mesh:spawn-roles` → `/supervisor-mesh:dispatch`.
+7. **Next step.** Follow the stage guide in `mesh_status` (`onboarding`): background docs into `docs/reference/` → the PM's `docs/reference/SUMMARY.md` → stack → fill Part B → `/supervisor-mesh:spawn-roles` → the first commit (Ship) → ONE goal with `/supervisor-mesh:run <goal>`.
 
 ## Guardrails
 - Never overwrite; never delete. Secrets are never written anywhere.

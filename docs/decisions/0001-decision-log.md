@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0019 — PM handover to a new agent: one popup code, no re-pin prompt
+- Date: 2026-11-28
+- Status: accepted (operator), to be built as WO-0057 after WO-0056
+- Context: a new PM agent needs four operator steps today (find its uid, type `re-pin <uid>`, have the PM run `mesh_init apply`, type the D113 code). An arena review (two runners and a cross-judge, checked against the code) found that the D110 `re-pin` prompt stops no same-user lead: keys sent with `tmux send-keys` pass the hook's ancestry, PM-count and session checks and the D123 human-origin proof. Only the operator-typed D113 code is a barrier a lead cannot pass alone. The prompt step also fails silently under load and fails closed if any prompt follows it. The D113 popup text is generic and the popup opens on the first client of the pane's session.
+- Decision: design `docs/designs/pm-pin.md` (candidate 2, synthesized). The handover happens inside `mesh_init apply` only, when the pinned agent is not Running, exactly one live `role=pm` agent exists and the caller is it; the operator types the D113 code once. The handover popup names what it confirms (new uid and pane, old uid and phase) and opens only on a client whose current pane is the requesting pane. After an unconfirmed handover popup, no handover popup for 10 minutes in that project. Resuming the pinned agent stays the first recommendation and needs no handover.
+- Consequences: spec rows D109, D114, D117(1), D120 (human re-pin prompt no longer required) and D113 (subject line, viewing client) are amended when WO-0057 is ordered. DEC-0017 is unchanged: the pin carries no push authority. Until WO-0057 ships, WO-0045 prints the current four steps exactly. Before the order, a live check that tmux can tell the client showing a pane.
+
 ## DEC-0018 — Finding intake: projects report plugin findings (D103 recorded, D136 designed)
 - Date: 2026-11-25
 - Status: accepted (operator)

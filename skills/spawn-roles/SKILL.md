@@ -3,7 +3,7 @@ name: spawn-roles
 description: Create the standard mesh role panes via projmux — explicit, visible mesh setup. Hard prerequisite for dispatch (dispatch never auto-spawns).
 disable-model-invocation: true
 argument-hint: "[role ...]"
-allowed-tools: Read Bash(projmux:*) Bash(tmux:*) Bash(ls:*)
+allowed-tools: Read mcp__plugin_supervisor-mesh_supervisor-mesh__mesh_status Bash(projmux:*) Bash(tmux:*) Bash(ls:*)
 ---
 
 # supervisor-mesh: spawn-roles
@@ -13,7 +13,7 @@ Create one projmux agent pane per mesh role so `/supervisor-mesh:dispatch` has l
 ## Steps
 1. **Prereq.** `projmux --help` must succeed; otherwise stop and point to the projmux install (README → Prerequisites).
 2. **Resolve the role list** — union of:
-   - roles named in the project's `AGENTS.md` "Roles in this project" (Part B);
+   - the project's roles: the `roles` list of `mesh_status` (`mcp__plugin_supervisor-mesh_supervisor-mesh__mesh_status`), which mesh reads from `AGENTS.md` (Part B). Take the list as given; do not parse `AGENTS.md` yourself;
    - project-added agents: `${CLAUDE_PROJECT_DIR}/.claude/agents/role-lead-*.md` (from `/supervisor-mesh:add-agent`);
    - plugin base roles: `${CLAUDE_PLUGIN_ROOT}/agents/` (pm-orchestrator, role-lead-fe/qa/designer/backend/security/ship, scope-mapper).
    If `$ARGUMENTS` lists roles, limit to those. A project agent with the same name wins over the plugin one.

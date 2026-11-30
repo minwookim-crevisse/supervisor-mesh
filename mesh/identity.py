@@ -34,6 +34,7 @@ class Resolved:
     pane_uid: str | None = None  # the caller's own pane (pane_command never types into it)
     claude_pid: int | None = None  # that pane's claude process, as projmux reports it (the D96 parent check)
     live_pms: int = 0  # live role=pm members of this project (D109: exactly one may act as the PM)
+    agents: tuple[Agent, ...] = ()  # the agents answer it resolved from (A9: is the pinned PM offline)
 
 
 def resolve(
@@ -56,7 +57,8 @@ def resolve(
             return Resolved(Caller.unknown(rule="not_managed"), "this pane is not a managed agent")
         if isinstance(agents, ProjmuxUnavailable):
             raise agents
-        members = pmx.live_members(root, agents=agents)
+        answer = pmx.agents() if agents is None else agents
+        members = pmx.live_members(root, agents=answer)
         member = next((a for a in members if a.uid == agent_uid), None)
     except ProjmuxUnavailable:
         return Resolved(Caller.unknown(rule="projmux_unavailable"), "projmux unavailable")
@@ -66,9 +68,9 @@ def resolve(
         )
     pms = sum(1 for a in members if a.role == "pm")
     if member.role == "pm":
-        return Resolved(Caller.pm(member.uid), "pm", pane_uid, claude_pid, pms)
+        return Resolved(Caller.pm(member.uid), "pm", pane_uid, claude_pid, pms, answer)
     if re.fullmatch(ROLE_PATTERN, member.role or ""):
-        return Resolved(Caller.lead(member.role, member.uid), "lead", pane_uid, claude_pid, pms)
+        return Resolved(Caller.lead(member.role, member.uid), "lead", pane_uid, claude_pid, pms, answer)
     return Resolved(Caller.unknown(rule="invalid_role"), "the role label is not a valid role")
 
 

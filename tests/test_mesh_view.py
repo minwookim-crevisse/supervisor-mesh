@@ -857,10 +857,25 @@ class Case(unittest.TestCase):
         self._tmp.cleanup()
 
 
+WO0045_KEYS = ("roles", "pm", "pm_session", "onboarding", "next", "handoff")
+
+
+def legacy_projection(status: str) -> str:
+    """WO-0045 (D135 Q3: existing keys keep name and shape): today's `mesh_status` JSON with exactly the keys WO-0045
+    added removed (the new top-level keys and every lead row's `uids`), so it is compared, key order included, with the
+    literal captured at the base commit. The literals are never recomputed or extended."""
+    data = json.loads(status)
+    for key in WO0045_KEYS:
+        data.pop(key, None)
+    for lead in data.get("leads", []):
+        lead.pop("uids", None)
+    return json.dumps(data)
+
+
 class ByteIdenticalStatusTests(Case):
     def check(self, name):
         got = run_state(self.tmp, name)
-        self.assertEqual(got["status"], json.dumps(EXPECTED_STATUS[name]))
+        self.assertEqual(legacy_projection(got["status"]), json.dumps(EXPECTED_STATUS[name]))
         if name in CALLER_STATES:
             self.assertEqual(got["resolved"], json.dumps(EXPECTED_RESOLVED[name]))
             self.assertEqual(got["refusal"], json.dumps(EXPECTED_REFUSAL[name]))

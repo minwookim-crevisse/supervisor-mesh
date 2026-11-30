@@ -80,13 +80,19 @@ class MeshStatusTests(WireCase):
         d = result.data
         self.assertEqual(d["identity"], {"kind": "pm", "role": None})
         self.assertEqual(d["items"], {"draft": ["WO-0001"], "ready": ["WO-0002", "WO-0003"]})
-        self.assertEqual(d["leads"], [{"role": "backend", "present": True}, {"role": "frontend", "present": False}])
+        self.assertEqual(
+            d["leads"],
+            [
+                {"role": "backend", "present": True, "uids": ["be-uid"]},
+                {"role": "frontend", "present": False, "uids": []},
+            ],
+        )
         self.assertEqual(
             d["pending_actions"],
             [{"item_id": "WO-0002", "action_id": "WO-0002-d1", "kind": "dispatch_send", "attempts": []}],
         )
         text = json.dumps(d)
-        for secret in ("be-uid", "fe", str(self.root), str(self.home)):
+        for secret in ("fe", str(self.root), str(self.home)):  # D137: live lead uids are shown (leads[].uids)
             self.assertNotIn(f'"{secret}"', text)
 
     def test_companions_are_presence_only_and_scope_aware(self):
@@ -141,7 +147,7 @@ class MeshStatusTests(WireCase):
         result = self.call("mesh_status", caller="unknown")
         self.assertTrue(result.ok, result.data)
         self.assertEqual(result.data["identity"], {"kind": "unknown", "role": None})
-        self.assertEqual(result.data["leads"], [{"role": "backend", "present": None}])
+        self.assertEqual(result.data["leads"], [{"role": "backend", "present": None, "uids": None}])
         self.assertEqual(result.data["projmux"], "unavailable")
         self.assertEqual((self.root / ".mesh" / "state.json").read_bytes(), before)
         self.assertEqual(self.store.refusals(), [])

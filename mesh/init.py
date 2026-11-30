@@ -26,12 +26,13 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import defaults, git, layers, tracker
-from .hints import AMBIGUOUS, AUTHOR_HINT, NEXT  # D135: the texts live in the catalogue
-from .model import empty_doc
+from . import defaults, git, layers, runner, tracker
+from .hints import AMBIGUOUS, AUTHOR_HINT, CLI_NEXT  # D135: the texts live in the catalogue
+from .model import ROLE_PATTERN, empty_doc
 from .store import Store
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
+NEXT = f"# {CLI_NEXT}"  # Q7: the CLI adds its `# ` prefix at output
 AGENTS_MARKER = "<!-- supervisor-mesh:harness -->"
 GITIGNORE_LINES = [".env", ".env.*", "!.env.example", ".auth/", "*.sqlite", "*.sqlite3", "*:Zone.Identifier"]
 USAGE = "supervisor-mesh init — lay the primed 4-pillar harness into a project."
@@ -39,6 +40,7 @@ USAGE = "supervisor-mesh init — lay the primed 4-pillar harness into a project
 COMMON = {
     "docs/decisions/0001-decision-log.md": "docs/decisions/0001-decision-log.md",
     "docs/conventions/glossary.md": "docs/conventions/glossary.md",
+    "docs/reference/README.md": "docs/reference/README.md",  # D130 stage 2: where background docs go
     "docs/conventions/constraints.md": "constraints/README.md",
     "docs/harness/part-b-checklist.md": "part-b-checklist.md",
     "tests/README.md": "tests/README.md",
@@ -350,6 +352,89 @@ def launcher_health(root: Path, plugin_root: Path) -> str:
     if not os.access(dest, os.X_OK):
         return "not_executable"
     return "ok" if have == _launcher(plugin_root) else "stale"
+
+
+ROLES_HEADING = "Roles in this project"
+_ROLE_LINE = re.compile(rf"- `?({ROLE_PATTERN})`?\s*:")
+
+
+def project_roles(root: Path) -> tuple[str, ...]:
+    """THE role list (D135 Q10/R1): the `- <role>: ...` bullets under the `AGENTS.md` heading "Roles in this project",
+    up to the next `#`/`##` heading, in file order, each once. Only a top-level `- ` bullet whose leading token (before
+    `:`) is a role name counts: the template's `- <role>: ...` placeholder, any other `<...>` token, the heading's
+    HTML comment and prose are not roles. No file, an unreadable one or no such section: (). `mesh_status` shows it
+    as `roles`, and spawn-roles takes its list from there (no second parser, no `[roles]` in config)."""
+    try:
+        lines = (Path(root) / "AGENTS.md").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return ()
+    roles: list[str] = []
+    inside = False
+    for line in lines:
+        heading = re.match(r"(#{1,2})\s+(.*)", line)
+        if heading:
+            inside = re.sub(r"<!--.*?-->", "", heading.group(2)).strip() == ROLES_HEADING
+            continue
+        m = _ROLE_LINE.match(line) if inside else None
+        if m and m.group(1) not in roles:
+            roles.append(m.group(1))
+    return tuple(roles)
+
+
+@dataclass(frozen=True, slots=True)
+class OnboardingFacts:
+    """The file facts of the D130 stages (read by `mesh_status`'s snapshot; the view decides the stage)."""
+
+    reference: bool  # stage 2 (Q2): docs/reference/ holds a file besides README.md
+    summary: bool  # stage 3: docs/reference/SUMMARY.md
+    stack: bool  # stage 4 (Q3): package.json or pyproject.toml, or the exact `# stack: none` line in .mesh/config.toml
+    part_b_open: str | None  # stage 5 (Q1): None when done; else the first unchecked checklist item, or the first blank
+    committed: bool  # stage 7 (R2): AGENTS.md and .mesh/state.json are in HEAD (no repo, no commit: False)
+
+
+def onboarding_facts(root: Path, env: Mapping[str, str]) -> OnboardingFacts:
+    root = Path(root)
+    ref = root / "docs" / "reference"
+    reference = ref.is_dir() and any(f.is_file() and f.relative_to(ref) != Path("README.md") for f in ref.rglob("*"))
+    try:
+        config = (root / ".mesh" / "config.toml").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        config = []
+    stack = (root / "package.json").is_file() or (root / "pyproject.toml").is_file()
+    return OnboardingFacts(
+        reference=reference,
+        summary=(ref / "SUMMARY.md").is_file(),
+        stack=stack or defaults.STACK_NONE_LINE in config,
+        part_b_open=part_b_open(root),
+        committed=harness_committed(root, env),
+    )
+
+
+def part_b_open(root: Path) -> str | None:
+    """Q1: Part B is done when docs/harness/part-b-checklist.md has no `- [ ]` line and AGENTS.md has no `<...>`
+    blank (HTML comments are not blanks). Else what to fill first: the first unchecked item, or the first blank."""
+    try:
+        checklist = (root / "docs/harness/part-b-checklist.md").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return "docs/harness/part-b-checklist.md is missing"
+    for line in checklist:
+        m = re.match(r"\s*[-*] \[ \]\s*(.*)", line)
+        if m:
+            return f"next item: {m.group(1).strip()}"
+    try:
+        agents = (root / "AGENTS.md").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "AGENTS.md is missing"
+    blank = re.search(r"<[^<>\n]+>", re.sub(r"<!--.*?-->", "", agents, flags=re.S))
+    return f"the blank {blank.group(0)} in AGENTS.md" if blank else None
+
+
+def harness_committed(root: Path, env: Mapping[str, str]) -> bool:
+    """R2: `git ls-tree HEAD` lists both AGENTS.md and .mesh/state.json (read-only). Not a repo, no commit, or a git
+    that cannot answer: False."""
+    want = ("AGENTS.md", ".mesh/state.json")
+    res = runner.run(["git", "ls-tree", "--name-only", "HEAD", "--", *want], git.GIT_TIMEOUT_S, cwd=root, env=env)
+    return res.ok and set(want) <= set(res.out.splitlines())
 
 
 def write_launcher(root: Path, plugin_root: Path, log: Log) -> None:

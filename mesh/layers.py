@@ -43,6 +43,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, NoReturn, Sequence, TextIO, TypeVar
 
+from . import hints
 from .model import (
     Caller,
     CallerKind,
@@ -477,13 +478,25 @@ NOT_PINNED_WHY = (
     "this project's state.json has no pinned PM (D109): the operator has the PM run mesh_init (dry run, then apply) "
     "from the PM pane to pin it"
 )
-OTHER_PM_WHY = (
-    "this pane is not the pinned PM (D109). To move the pin: stop the pinned PM, the operator types `re-pin <this "
-    "agent's uid>` in this pane, then this PM runs mesh_init apply and the operator confirms the popup code (D114)"
+_NOT_PINNED_PANE = "this pane is not the pinned PM (D109)"
+_RE_PIN = (
+    "stop the pinned PM, the operator types `re-pin <this agent's uid>` in this pane, then this PM runs mesh_init "
+    "apply and the operator confirms the popup code (D114)"
 )
+OTHER_PM_WHY = f"{_NOT_PINNED_PANE}. To move the pin: {_RE_PIN}"
 
 
-PM_GATE_RULES = {PM_AMBIGUOUS_WHY: "pm_ambiguous", NOT_PINNED_WHY: "pm_not_pinned", OTHER_PM_WHY: "not_pinned_pm"}
+OFFLINE_PM_WHY = f"{_NOT_PINNED_PANE}. {hints.pm_resume_refusal()}"
+# A9 (rulings a3, a3-2): the pin is on a PM agent projmux still lists, not Running: resume first, then the current
+# re-pin steps; no agent uid (the caller's own is in mesh_status next). Rule code: not_pinned_pm, as OTHER_PM_WHY
+
+
+PM_GATE_RULES = {
+    PM_AMBIGUOUS_WHY: "pm_ambiguous",
+    NOT_PINNED_WHY: "pm_not_pinned",
+    OTHER_PM_WHY: "not_pinned_pm",
+    OFFLINE_PM_WHY: "not_pinned_pm",
+}
 # D141: the fixed rule of each `pm_gate` answer (the hook_error codes of the same cases)
 
 
@@ -500,9 +513,12 @@ def with_rule(detail: str, rule: str) -> str:
     return f"{detail} (rule: {rule})"
 
 
-def pm_gate(store: Store, agent_uid: str | None, live_pms: int, *, unpinned_ok: bool = False) -> str | None:
+def pm_gate(
+    store: Store, agent_uid: str | None, live_pms: int, *, unpinned_ok: bool = False, agents: Sequence = ()
+) -> str | None:
     """D109: why a role=pm caller may NOT act as the PM, or None. Exactly one live role=pm agent, and it is the pinned
-    one. `unpinned_ok` (mesh_init only): the pin itself is decided by mesh_init (first pin, migration, re-pin)."""
+    one. `unpinned_ok` (mesh_init only): the pin itself is decided by mesh_init (first pin, migration, re-pin).
+    `agents`: the agents answer identity resolved from; a pinned agent in it that is not Running is offline (A9)."""
     if live_pms != 1:
         return PM_AMBIGUOUS_WHY
     if unpinned_ok:
@@ -513,7 +529,11 @@ def pm_gate(store: Store, agent_uid: str | None, live_pms: int, *, unpinned_ok: 
         return None  # no project state yet: nothing but mesh_init can act, and mesh_init pins
     if doc.pm_uid is None:
         return NOT_PINNED_WHY
-    return None if doc.pm_uid == agent_uid else OTHER_PM_WHY
+    if doc.pm_uid == agent_uid:
+        return None
+    if any(a.uid == doc.pm_uid and a.phase != "Running" for a in agents):
+        return OFFLINE_PM_WHY
+    return OTHER_PM_WHY
 
 
 def proven_caller(resolve: Callable[[], Caller], store: Store, tool: str | None = None) -> Caller:
@@ -533,7 +553,7 @@ def proven_caller(resolve: Callable[[], Caller], store: Store, tool: str | None 
     if not identity.descends_from(os.getpid(), r.claude_pid):
         return Caller.unknown(ANCESTRY_WHY, "not_descendant")
     if caller.kind is CallerKind.PM:
-        why = pm_gate(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init")
+        why = pm_gate(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init", agents=r.agents)
         if why:
             return Caller.unknown(why, PM_GATE_RULES[why])
     return caller
