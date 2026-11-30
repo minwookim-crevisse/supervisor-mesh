@@ -54,7 +54,10 @@ class Busy(MeshError):  # noqa: N818
 
 
 class SchemaTooNew(MeshError):  # noqa: N818
-    code = "schema_too_new"
+    """state.json carries a NEWER schema_version than this plugin (WO-0062): readable, never written. Its own code, so
+    a pane still running an older MCP server after an update is told to restart, never that the file is corrupt."""
+
+    code = "schema_newer_than_plugin"
 
 
 class NotInitialized(MeshError):  # noqa: N818
@@ -678,7 +681,11 @@ class RePin:
     session: str | None = None  # legacy (pre-D118): never written or read; kept so an older state.json still loads
 
 
-SCHEMA_VERSION = 1
+# Raise it with EVERY change to a field (name or type) of Doc or a dataclass nested in it, or to an enum it stores, and
+# add the migration from the previous version (mesh/store.py MIGRATIONS): an older plugin then meets the newer file as
+# SchemaTooNew (read-only), never as state_corrupt. tests/test_mesh_schema_wo0062.py pins the fingerprint.
+# 2 (WO-0062): Proposal.at (D141), which 0.2.2 added under version 1.
+SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True, slots=True)

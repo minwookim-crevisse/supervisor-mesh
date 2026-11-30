@@ -14,6 +14,7 @@ Templates are **primed**: transferable discipline is pre-filled as opinionated d
 
 ## Preflight
 If the `supervisor-mesh` MCP tools (`mcp__plugin_supervisor-mesh_supervisor-mesh__*`) are absent in this session (the plugin was installed after this pane started), tell the operator to run `/reload-plugins` first, before anything else, and stop.
+After a `claude plugin update`, every pane of the project (the PM and every lead) keeps the old MCP server until it restarts: tell the operator to restart every pane, `/exit` in the pane, then `projmux agent resume uid:<agent uid>` from a shell (same agent and session, new MCP server). A pane left running keeps the old server; a `schema_newer_than_plugin` error (`schema_too_new` from a server older than 0.3.0) means that pane still runs it.
 
 ## Already initialized: resume (D130)
 On a project that is already initialized (`.mesh/state.json` exists), call `mesh_status` first and resume at the first unfinished stage it names (`onboarding.stage`, `onboarding.next_hint`): scaffold, reference, understand, stack, part_b, roles, first_commit, first_goal. It writes nothing until that stage's own apply (a dry run first where the stage has one). One decision per question, recommended option first; never decide for the operator.

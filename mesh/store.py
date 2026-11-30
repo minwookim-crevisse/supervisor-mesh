@@ -36,7 +36,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Iterator
 
-from . import layers
+from . import hints, layers
 from .model import (
     DEFAULT_TYPES,
     PREPARE_KIND,
@@ -122,6 +122,31 @@ def load_doc(raw: object, *, strict: bool = True) -> Doc:
     if bad:
         raise StateCorrupt(f"state.json: {bad[0]}")
     return doc
+
+
+def schema_too_new(found: int) -> SchemaTooNew:
+    """The one way the store says "this file is newer than me": both versions and the restart (mesh/hints.py)."""
+    return SchemaTooNew(hints.schema_newer(found, SCHEMA_VERSION), hint=hints.SCHEMA_RESTART)
+
+
+def _v1_to_v2(raw: dict) -> dict:
+    """Version 2 only names what version 1 already held: `Proposal.at` (D141). A version-1 file without it loads with
+    `at` None, which counts as expired (WO-0049); the fields are unchanged and the strict load still checks them."""
+    return {**raw, "schema_version": 2}
+
+
+# version N -> the step that turns a version-N document into version N + 1. A migrated document carries the new version
+# and is written as that version on its next write; a read never writes.
+MIGRATIONS: dict[int, Callable[[dict], dict]] = {1: _v1_to_v2}
+
+
+def migrate(raw: dict, version: int) -> dict:
+    while version < SCHEMA_VERSION:
+        step = MIGRATIONS.get(version)
+        if step is None:
+            raise StateCorrupt(f"state.json schema {version} is older than {SCHEMA_VERSION} and no migration exists")
+        raw, version = step(raw), version + 1
+    return raw
 
 
 # ---------------------------------------------------------------- config.toml as a value
@@ -248,7 +273,7 @@ class Txn:
 
     def commit(self, doc: Doc) -> None:
         if not self.snapshot.writable:
-            raise SchemaTooNew("state.json was written by a newer plugin", hint="update the supervisor-mesh plugin")
+            raise schema_too_new(self.snapshot.doc.schema_version)
         self._store._write(doc)
         self.snapshot = Snapshot(doc, True)
 
@@ -292,13 +317,8 @@ class Store:
             try:
                 return Snapshot(load_doc(raw, strict=False), False)
             except StateCorrupt as exc:
-                raise SchemaTooNew(
-                    f"state.json schema {version} is newer than this plugin ({SCHEMA_VERSION})",
-                    hint="update the supervisor-mesh plugin",
-                ) from exc
-        if version < SCHEMA_VERSION:
-            raise StateCorrupt(f"state.json schema {version} is older than {SCHEMA_VERSION} and no migration exists")
-        return Snapshot(load_doc(raw), True)
+                raise schema_too_new(version) from exc
+        return Snapshot(load_doc(migrate(raw, version)), True)
 
     @contextmanager
     def locked(self, timeout_s: float = 5.0) -> Iterator[Txn]:

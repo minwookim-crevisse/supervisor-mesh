@@ -60,7 +60,7 @@ Open the project in projmux first, then install the plugin from the PM pane.
    claude plugin marketplace add minwookim-crevisse/supervisor-mesh
    claude plugin install supervisor-mesh@supervisor-mesh --scope project
    ```
-3. To update later, run `claude plugin marketplace update supervisor-mesh`, then update the plugin. An installed project keeps its old version until you update it there.
+3. To update later, run `claude plugin marketplace update supervisor-mesh`, then `claude plugin update supervisor-mesh@supervisor-mesh` (add `--scope project` for a project-scope install). An installed project keeps its old version until you update it there. Then restart every pane of the project, the PM and every lead: type `/exit` in the pane, then run `projmux agent resume uid:<agent uid>` from a shell. That keeps the same agent and session and starts a new MCP server. A pane left running keeps the old server, and when the new version changed the state file, the old server only reads it and refuses every write until that pane restarts.
 
 ## Quickstart
 

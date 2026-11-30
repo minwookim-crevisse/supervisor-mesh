@@ -37,11 +37,10 @@ from .model import (
     NoArgs,
     Refused,
     Request,
-    SchemaTooNew,
     StampKind,
     Verb,
 )
-from .store import Store
+from .store import Store, schema_too_new
 
 FactsProvider = Callable[[frozenset[Fact], Doc, Request, Config], Facts]
 CommitHook = Callable[[Applied], None]
@@ -108,7 +107,7 @@ class Engine:
         for attempt in (0, 1):
             snap = self.store.read()
             if not snap.writable:
-                raise SchemaTooNew("state.json was written by a newer plugin", hint="update the supervisor-mesh plugin")
+                raise schema_too_new(snap.doc.schema_version)
             plan = state.plan(snap.doc, req)
             if isinstance(plan, Refused):
                 out = plan

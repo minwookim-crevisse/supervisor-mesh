@@ -149,3 +149,19 @@ LEAD_REGISTRATION = Hint(
 def catalogue() -> tuple[Hint, ...]:
     """Every `Hint` (U2: unique ids; an operator_only hint names its `/` command)."""
     return (*STAGE_HINTS.values(), *STALL_HINTS.values(), LEAD_REGISTRATION, PM_RESUME)
+
+
+# ---------------------------------------------------------------- WO-0062 (PF-019): a newer state.json than this server
+SCHEMA_RESTART = (
+    "restart this pane's Claude session (the MCP server keeps the version it started with), then retry: `/exit` in "
+    "the pane, then `projmux agent resume uid:<agent uid>` from a shell; if this project's plugin itself is older, "
+    "run `claude plugin update` first"
+)
+
+
+def schema_newer(found: int, supported: int) -> str:
+    """The SchemaTooNew message: both schema versions and the restart. Reads go on; every write is refused."""
+    return (
+        f"state.json schema {found} is newer than this MCP server's schema {supported} (it was written by a newer "
+        f"plugin; this server only reads it): {SCHEMA_RESTART}"
+    )
