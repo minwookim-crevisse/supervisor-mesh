@@ -81,7 +81,7 @@ class ApplyAllowance(unittest.TestCase):
         r = e.smv("hash-diff", "pre", "post", "--allow-file", str(self.ALLOW))
         self.assertEqual(r.returncode, 0, out(r))
         self.assertIn("ONLY ALLOWED CHANGES", out(r))
-        self.assertEqual(len(rows), 18, "16 files + .mesh/state.lock + CHANGED .claude/settings.json")
+        self.assertEqual(len(rows), 20, "18 files + .mesh/state.lock + CHANGED .claude/settings.json (WO-0054)")
         (e.proj / ".mesh/state.lock").unlink()
         self.assertEqual(e.smv("hash", "--label", "post2").returncode, 0)
         r = e.smv("hash-diff", "pre", "post2", "--allow-file", str(self.ALLOW))

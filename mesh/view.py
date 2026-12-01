@@ -3,10 +3,11 @@
                 store, ONE projmux `get agents` answer (the caller's identity, the leads and the PM pin read the same
                 answer), the companions, the launcher, the operator events, the D102 stalls (those read report mtimes
                 and realpaths, so they are taken with the rest of the I/O), the AGENTS.md role list and the hash of
-                the pinned PM's live Claude session (asked only when that PM is Running, R3)
+                the pinned PM's live Claude session (asked only when that PM is Running, R3), and the registered
+                worktrees from ONE `git worktree list --porcelain` (WO-0063)
   project_view  Snapshot -> View, pure: no store, no projmux, no filesystem, no clock
   render        View -> the `mesh_status` dict: the WO-0044 keys keep name, shape and order (a lead row gains `uids`,
-                D137); the WO-0045 keys follow them, last
+                D137); the WO-0045 keys follow them, then `worktrees` (WO-0063), last
 """
 
 from __future__ import annotations
@@ -16,10 +17,23 @@ from typing import Mapping
 
 from . import hints, metrics, status
 from .init import OnboardingFacts
-from .model import ActionKind, Caller, Doc, OperatorEvent
+from .model import ActionKind, Caller, Doc, OperatorEvent, Phase
 from .projmux import _TRANSIENT, Agent, instant
 
 READINESS = _TRANSIENT[0]  # D128 (Q5): the projmux readiness-timeout refusal
+
+
+@dataclass(frozen=True, slots=True)
+class Worktrees:
+    """WO-0063 D3: the durable root and this repo's registered worktrees (every path resolved)."""
+
+    root: str | None  # git.durable_root; None: the environment names no cache dir or HOME
+    root_real: str | None
+    root_outside: bool  # the root itself is under /tmp, TMPDIR or a scratchpad (PM ruling a1 (b))
+    paths: tuple[str, ...]  # every worktree `git worktree list --porcelain` lists, the main one first
+    outside: tuple[str, ...]  # the LINKED ones under /tmp, TMPDIR or a scratchpad (not the main one, not mesh's own
+    #                           verify worktrees)
+    main_outside: bool  # the main worktree (the clone itself) is under /tmp, TMPDIR or a scratchpad (ruling a2 Q2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +52,7 @@ class Snapshot:
     handoff_mtime: float | None  # D129: mtime (epoch s) of docs/handoff.md; None: no such file
     now: str  # the clock, read once with the rest (the handoff age)
     onboarding: OnboardingFacts | None  # D130: the stage file facts and the R2 git fact; None: no project root
+    worktrees: Worktrees | None = None  # WO-0063: None when git could not answer (not a repo, a failing git)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +83,7 @@ class View:
     onboarding: tuple[str, str | None]  # D130 (stage, next_hint)
     next: tuple[dict, ...]  # Q11: at most 3 `{id, text, operator_only, command}`, the first is "do now"
     handoff: tuple[int | None, bool]  # D129 (age_s, warn)
+    worktrees: Worktrees | None = None  # WO-0063 D3
 
 
 def attempt_log(action) -> list[str]:
@@ -112,6 +128,7 @@ def project_view(snap: Snapshot) -> View:
         onboarding=onboarding(snap),
         next=next_steps(snap),
         handoff=handoff(snap),
+        worktrees=snap.worktrees,
     )
 
 
@@ -173,7 +190,8 @@ def entry(h: hints.Hint, detail: str = "", **fields: str) -> dict:
 def next_steps(snap: Snapshot) -> tuple[dict, ...]:
     """Q11, in this order, the first NEXT_MAX: resume the pinned PM when it is offline (A9: the PM's authority and
     context come first), the onboarding stage while setup is open (the PM finishes setup first), then one entry per
-    D102 stall in `stalls` order (a readiness refusal gives the lead registration hint instead, D128)."""
+    D102 stall in `stalls` order (a readiness refusal gives the lead registration hint instead, D128), then the WO-0063
+    worktree entries (`worktree_steps`)."""
     out = []
     uid, running = pm_pin(snap.doc, snap.agents)
     if running is False and any(a.uid == uid for a in snap.agents or ()):  # A9 (Q7): listed, not Running
@@ -191,7 +209,31 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
         sh = hints.STALL_HINTS.get(st.get("kind"))
         if sh is not None:
             out.append(entry(sh, f"{st['item_id']} ({st['role']})"))
+    out.extend(worktree_steps(snap.doc, snap.worktrees))
     return tuple(out[:NEXT_MAX])
+
+
+def worktree_steps(doc: Doc | None, wt: Worktrees | None) -> list[dict]:
+    """WO-0063, in this order: the clone itself can be emptied by a reboot (ruling a2 Q2); the root itself can (D3,
+    ruling a1 (b)); linked worktrees a reboot can empty (D3); one cleanup reminder per closed item whose
+    <root>/<item id>/wt is registered (D5, item id order). No git answer: nothing."""
+    if wt is None:
+        return []
+    root = wt.root or "<durable root>"
+    out = []
+    if wt.main_outside:
+        out.append(entry(hints.WORKTREES_MAIN_OUTSIDE))
+    if wt.root_outside:
+        out.append(entry(hints.WORKTREES_ROOT_OUTSIDE, root=root))
+    if wt.outside:
+        out.append(entry(hints.WORKTREES_OUTSIDE, ", ".join(wt.outside), root=root))
+    if doc is not None and wt.root_real is not None:
+        registered = set(wt.paths)
+        for item in sorted(doc.items.values(), key=lambda i: i.id):
+            path = f"{wt.root_real}/{item.id}/wt"
+            if item.phase is Phase.CLOSED and path in registered:
+                out.append(entry(hints.WORKTREE_CLEANUP, item.id, path=path))
+    return out
 
 
 def registration_resume(doc: Doc | None, agents: tuple[Agent, ...] | None, item_id: str) -> dict | None:
@@ -290,4 +332,15 @@ def render(view: View) -> dict:
     out["onboarding"] = {"stage": view.onboarding[0], "next_hint": view.onboarding[1]}
     out["next"] = [dict(e) for e in view.next]
     out["handoff"] = {"age_s": view.handoff[0], "warn": view.handoff[1]}
+    wt = view.worktrees  # WO-0063 D3: last
+    out["worktrees"] = (
+        None
+        if wt is None
+        else {
+            "root": wt.root,
+            "outside": list(wt.outside),
+            "root_outside": wt.root_outside,
+            "main_outside": wt.main_outside,
+        }
+    )
     return out

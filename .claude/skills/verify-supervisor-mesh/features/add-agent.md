@@ -77,6 +77,10 @@ Preconditions:
 
 ## Gotchas
 
+- On a project with the mesh operator-event hook (after `mesh_init`), each `IDENTICAL` here is the hook form
+  (`README.md`, Driving conventions): `state-check` with each `hash`, then `hash-diff A B --hook-events N
+  --state-before A --state-after B`, N the prompts typed into the PM pane in between.
+
 - Writing into `.claude/agents/` can raise a permission prompt even though `Write` is in the skill's
   `allowed-tools`. `wait` exits 11: stop and ask the operator; do not answer it.
 - If the Part B questions come as a selection menu instead of text, `wait` exits 13. That menu is unscripted: stop

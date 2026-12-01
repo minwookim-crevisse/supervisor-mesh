@@ -1,0 +1,15 @@
+ ▐▛███▜▌   Claude Code v2.1.332
+
+● Usage limit reached · set to continue automatically at 5:30pm
+● Automatic continue stopped · your login changed or ended · send a prompt to continue
+
+❯ Reply with the single word ready.
+
+● ready
+
+✻ Cooked for 3s · done 6:02 PM
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 11 agents

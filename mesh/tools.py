@@ -15,6 +15,7 @@ recorded (D82). Identity comes from the calling projmux pane (`identity`) only.
 
 from __future__ import annotations
 
+import os
 from dataclasses import MISSING, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -316,7 +317,15 @@ def _refuse(ctx: Context, subject: str, code: RefusalCode, detail: str, caller: 
 
 
 def _rows(rows) -> list[dict]:
-    return [{"action": r.action, "path": r.path, **({"note": r.note} if r.note else {})} for r in rows]
+    return [
+        {
+            "action": r.action,
+            "path": r.path,
+            **({"note": r.note} if r.note else {}),
+            **({"outside": True} if r.outside else {}),  # WO-0063: the durable worktree root
+        }
+        for r in rows
+    ]
 
 
 @tool(
@@ -338,7 +347,11 @@ def mesh_init(ctx: Context, args: InitArgs) -> dict:
             raise InvalidArgs("apply needs the plan_id of the dry run the operator saw")
         repin = _pin_check(ctx, caller)
     try:
-        result = init.mesh_init(root, PLUGIN_ROOT, args.stack, args.apply, args.plan_id, env=ctx.env)
+        wt = git.durable_root(root, ctx.env)
+        wt_root = (wt, git.durable_root_display(root, ctx.env)) if wt is not None else None
+        result = init.mesh_init(
+            root, PLUGIN_ROOT, args.stack, args.apply, args.plan_id, env=ctx.env, worktree_root=wt_root
+        )
     except init.PlanChanged as exc:
         raise PlanChanged(str(exc), hint="run mesh_init without apply and show the new plan") from None
     except init.OutsideRoot as exc:
@@ -545,7 +558,23 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         handoff_mtime=_mtime(ctx.root / HANDOFF) if ctx.root else None,
         now=ctx.clock(),
         onboarding=init.onboarding_facts(ctx.root, verify.child_env(ctx.env)) if ctx.root else None,
+        worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
     )
+
+
+def _worktrees(root: Path, env: Mapping[str, str]) -> view.Worktrees | None:
+    """WO-0063 D3: ONE `git worktree list --porcelain`; a git that cannot answer (not a repo, a failure) gives None,
+    never a refusal. The /tmp, TMPDIR and scratchpad checks read the server's own environment."""
+    paths = git.worktree_paths(root, verify.child_env(env))
+    if paths is None:
+        return None
+    wt = git.durable_root(root, env)
+    main, linked = paths[:1], paths[1:]  # porcelain lists the main worktree first
+    outside = tuple(p for p in linked if git.scratch_path(p, env) and not git.mesh_verify_worktree(p))
+    real = os.path.realpath(wt) if wt is not None else None
+    root_outside = wt is not None and git.scratch_path(wt, env)
+    main_outside = any(git.scratch_path(p, env) for p in main)
+    return view.Worktrees(str(wt) if wt else None, real, root_outside, paths, outside, main_outside)
 
 
 HANDOFF = "docs/handoff.md"  # D129: the PM's handoff note
@@ -644,7 +673,7 @@ def work_dispatch(ctx: Context, args: DispatchArgs) -> dict:
                 warnings = status.overlaps_with(ctx.store.read().doc, item)
                 return {"item_id": item.id, "dispatch": {**replayed, "replayed": True}, "warnings": warnings}
     ref = f"mesh-{state.next_action_id(item, 'd')}" if item is not None else ""
-    text = dispatch.compose(item, root, ref) if item is not None else ""
+    text = dispatch.compose(item, root, ref, git.durable_root(root, ctx.env)) if item is not None else ""
     if len(text.encode("utf-8")) > dispatch.MAX_MESSAGE:
         raise InvalidArgs(
             f"the composed message is larger than {dispatch.MAX_MESSAGE} bytes (the projmux limit); shorten the "
@@ -695,7 +724,7 @@ def recover(ctx: Context) -> None:
 def _send_order(ctx: Context, item: Item, action) -> dict:
     root, pmx = _adapters(ctx)
     payload = action.payload
-    text = dispatch.compose(item, root, payload["message_ref"])
+    text = dispatch.compose(item, root, payload["message_ref"], git.durable_root(root, ctx.env))  # WO-0063 D2
     why = None
     if item.phase is not Phase.READY:
         why = "item left ready"

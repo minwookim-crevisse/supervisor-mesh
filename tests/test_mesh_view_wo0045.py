@@ -31,6 +31,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from _helpers import ROOT
 from test_mesh_security_wo0023 import Case as SecurityCase
@@ -39,6 +40,7 @@ from test_mesh_state import contract, item_in
 from test_mesh_view import Project
 
 sys.path.insert(0, str(ROOT))
+from mesh import git as mesh_git  # noqa: E402
 from mesh import init, tools  # noqa: E402
 from mesh.model import Config, EventUse, Phase  # noqa: E402
 
@@ -145,7 +147,7 @@ OLD_KEYS = [
     "ok", "initialized", "identity", "items", "leads", "pending_actions", "companions", "launcher", "last_event",
     "overlaps", "stalls",
 ]  # fmt: skip
-NEW_KEYS = ["roles", "pm", "pm_session", "onboarding", "next", "handoff"]
+NEW_KEYS = ["roles", "pm", "pm_session", "onboarding", "next", "handoff", "worktrees"]  # WO-0063: worktrees last
 
 
 class KeyOrderTests(Case):
@@ -680,6 +682,7 @@ class NextTests(Case):
 
     def test_stalls_follow_the_stage_and_a_finished_setup_shows_only_stalls(self):
         p = self.project()
+        self.enterContext(mock.patch.object(mesh_git, "TMP_DIRS", ()))  # WO-0063 a2 Q1: a temp repo is not flagged
         done_upto(p, 8)
         self.assertEqual(self.next_of(p), [])
         p.seed(item_in(Phase.RUNNING, item_id="WO-0002", contract=contract(version=1, role="qa")))
@@ -805,6 +808,7 @@ class LeadRegistrationHintTests(Case):
 
     def test_the_hint_is_the_do_now_entry_of_that_stall(self):
         p = self.build([READINESS, READINESS])
+        self.enterContext(mock.patch.object(mesh_git, "TMP_DIRS", ()))  # WO-0063 a2 Q1: a temp repo is not flagged
         done_upto(p, 5)  # files only; the backend lead is live and WO-0001 exists (stages 6 and 8)
         git(p.root, "init", "-q")
         git(p.root, "add", "AGENTS.md", ".mesh/state.json")

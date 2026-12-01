@@ -92,6 +92,11 @@ Preconditions:
 
 ## Gotchas
 
+- On a project with the mesh operator-event hook (after `mesh_init`), each `IDENTICAL` here is the hook form
+  (`README.md`, Driving conventions): `state-check` with each `hash`, then `hash-diff A B --hook-events N
+  --state-before A --state-after B`. `init-check rerun` keeps the literal hash rule: it is for the `scaffold.py`
+  path, which installs no hook.
+
 - 14 is the count for the current templates with `python` on an empty repo. When templates change, `init-check` still
   compares the output with the disk, not with 14. Preview the new count with the command below (a dry-run against a
   path that does not exist writes nothing).

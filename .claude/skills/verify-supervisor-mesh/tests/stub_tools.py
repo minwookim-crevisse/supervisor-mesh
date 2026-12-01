@@ -108,11 +108,19 @@ def tmux(st: dict, args: list[str]):
     if pane is None:
         out(f"can't find pane: {target}", 1)
     if "capture-pane" in args:
+        if pane.get("pending"):  # scripted slow render: typed text shows only after `render_after` captures
+            pane["render_left"] = pane.get("render_left", 0) - 1
+            if pane["render_left"] <= 0:
+                pane["box"] = pane.get("box", "") + pane.pop("pending")
+            save(st)
         screen = pane["screens"][pane["screen"]]
         out(screen.replace("{box}", pane.get("box", "")), 0)
     if "send-keys" in args:
         keys = args[args.index(target) + 1:]
-        if keys[:1] == ["-l"]:
+        if keys[:1] == ["-l"] and pane.get("render_after"):
+            pane["pending"] = pane.get("pending", "") + " ".join(keys[1:])
+            pane["render_left"] = pane["render_after"]
+        elif keys[:1] == ["-l"]:
             pane["box"] = pane.get("box", "") + " ".join(keys[1:])
         else:
             for key in keys:
@@ -192,6 +200,42 @@ def projmux(st: dict, args: list[str]):
             st["agents"].append(st.pop("spawn_after_delete"))
         save(st)
         out(f"deleted agent {ref}")
+    if verb == ["delete", "pane"]:
+        # the live plan shape (WO-0060): one pane line naming its owner agent, then the tmux pane it would kill
+        owner = next((a for a in live if (a.get("status") or {}).get("paneRef") == ref), None)
+        if "--dry-run" in args:
+            if failing(st, "delete-pane-plan"):
+                out("Error: registry busy (scripted)", 1)
+            name = owner["metadata"]["name"] if owner else "-"
+            out(f"delete pane: would delete 1 pane and 0 descendant resources\npane/{name}-pane uid={ref} "
+                f"owner=project/x window/win-1 agent/{name}{st.get('delete_pane_plan_extra', '')}\n"
+                "dry-run: nothing was deleted")
+        if owner:
+            owner["status"].update(phase="Offline", paneRef=None)
+        save(st)
+        out(f"deleted pane {ref}")
+    if args[:2] == ["agent", "resume"]:
+        agent = next((a for a in live if a["metadata"]["uid"] == args[2][4:]), None)
+        if not agent or agent["status"].get("phase") == "Running":
+            out("Error: agent is not Offline (scripted)", 1)
+        pane_uid = f"pane-resumed{len(st.get('resumed', []))}"
+        agent["status"].update(phase="Running", paneRef=pane_uid)
+        st.setdefault("panes", {})[pane_uid] = st.get("resume_tmux", "%9")
+        st.setdefault("resumed", []).append(agent["metadata"]["uid"])
+        save(st)
+        out(f"agent/{agent['metadata']['name']} resumed")
+    if verb == ["create", "claude"]:
+        labels = dict(x.split("=", 1) for x in args[1:] if "=" in x and args[args.index(x) - 1] == "--label")
+        new = {"metadata": {"uid": f"agent-created{len(st.get('created', []))}" + "x" * 20,
+                            "name": arg_after(args, "--name"), "labels": labels, "annotations": {}},
+               "spec": {"workspace": {"cwd": arg_after(args, "--cwd")}},
+               "status": {"phase": "Running", "paneRef": f"pane-created{len(st.get('created', []))}",
+                          "sessionRef": {"claude": {"transcriptPath": None}}}}
+        st["agents"].append(new)
+        st.setdefault("created", []).append(new["metadata"]["uid"])
+        st.setdefault("panes", {})[new["status"]["paneRef"]] = st.get("create_tmux", "%8")
+        save(st)
+        out(new["metadata"]["uid"])
     if verb == ["stop", "project"]:
         if failing(st, "stop"):
             out("Error: stop failed (scripted)", 1)

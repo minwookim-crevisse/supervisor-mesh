@@ -23,6 +23,22 @@ INPUT_RE = re.compile(r"^\s*(?:│\s*)?[❯>](?!\s*\d+\.\s)\s?(.*?)\s*│?\s*$")
 BUSY_RE = re.compile(r"esc to interrupt", re.I)
 DONE_LINE_RE = re.compile(r"^\s*✻ \S.* for \d")  # the turn-complete line above the box ("... for 1m 31s")
 BOX_TAIL = 12  # the active box ends within this many non-empty lines of the bottom (footer, autocomplete list)
+# WO-0054: an account usage limit (the footer under the box, or the lines right above it) makes a box-shaped screen
+# that is NOT usable: a send is never answered until the operator logs in or a prompt continues the session.
+USAGE_LIMIT_RE = re.compile(r"Usage limit reached|limit resets|set to continue automatically|Automatic continue "
+                            r"stopped|send a prompt to continue|/usage-credits|spend limit|Continuing automatically",
+                            re.I)
+PROMPT_ECHO_RE = re.compile(r"^\s*[❯>] \S")  # a typed prompt in the transcript area: anything above it is older
+USAGE_ABOVE = 12  # non-empty lines above the box searched for a usage-limit line
+# WO-0054: the /mcp dialog (2.1.332): a short "MCP servers" header, "N servers", the section titles and a server line
+# with its tool count. Two of these markers make the screen the /mcp dialog (stop 13), never an unknown screen.
+MCP_DIALOG_RES = (re.compile(r"^\s*(?:Manage )?MCP servers\s*$"), re.compile(r"^\s*\d+ servers?\s*$"),
+                  re.compile(r"^\s*(?:Built-in|Plugin|User|Project|Local) MCPs\b"),
+                  re.compile(r"plugin:[\w.-]+:[\w.-]+.*(?:\d+ tools?\b|connected|failed)|[✔✘]\s+\S+\s{2,}\d+ tools?\b"))
+TRUST_OPTION = "Yes, I trust this folder"
+TRUST_HEAD_RE = re.compile(r"^\s*Accessing workspace:\s*$")
+TRUST_FOOTER_RE = re.compile(r"Enter to confirm")
+TRUST_ROW_RE = re.compile(r"^\s*(?:│\s*)?(?P<cur>❯)?\s*(?:\d+\.\s+)?(?P<text>\S.*?)\s*│?\s*$")
 
 
 def lines_of(text: str) -> list[str]:
@@ -68,16 +84,80 @@ def box_holds(box: str | None, text: str) -> bool:
     return box is not None and "".join(box.split()) == "".join(text.split())
 
 
+def usage_limited(lines: list[str], span: tuple[int, int]) -> bool:
+    """A usage-limit line in the footer under the active box, or in the lines right above it: up to USAGE_ABOVE
+    non-empty lines, stopping at the first older turn (a typed prompt or a turn-complete line), so a limit that a
+    later turn already got past never counts."""
+    top, bot = span
+    if any(USAGE_LIMIT_RE.search(x) for x in lines[bot + 1:]):
+        return True
+    seen = 0
+    for i in range(top - 1, -1, -1):
+        line = lines[i]
+        if PROMPT_ECHO_RE.match(line) or DONE_LINE_RE.match(line) or RULE_RE.match(line):
+            return False
+        if line.strip():
+            if USAGE_LIMIT_RE.search(line):
+                return True
+            seen += 1
+            if seen >= USAGE_ABOVE:
+                return False
+    return False
+
+
+def mcp_dialog(lines: list[str]) -> bool:
+    return sum(1 for rx in MCP_DIALOG_RES if any(rx.search(x) for x in lines)) >= 2
+
+
 def screen_state(text: str) -> str:
-    """ready | busy | trust | permission | scope-menu | dialog | unknown, from the last 60 lines."""
+    """ready | busy | usage-limit | trust | permission | scope-menu | mcp | dialog | unknown, from the last 60
+    lines."""
     lines = lines_of(text)[-60:]
-    if box_span(lines) is None:
+    span = box_span(lines)
+    if span is None:
         tail = "\n".join(lines)
         for name, rx in DIALOGS:
             if rx.search(tail):
                 return name
-        return "dialog" if MENU_RE.search(tail) else "unknown"
+        if mcp_dialog(lines):
+            return "mcp"
+        if MENU_RE.search(tail):
+            return "dialog"
+        return "usage-limit" if any(USAGE_LIMIT_RE.search(x) for x in lines[-15:]) else "unknown"
+    if usage_limited(lines, span):
+        return "usage-limit"
     return "busy" if BUSY_RE.search("\n".join(lines[-15:])) else "ready"
+
+
+def trust_path_span(lines: list[str]) -> tuple[list[int], str] | None:
+    """(line indexes, joined path) of the folder-trust prompt's workspace path: the non-empty lines after the last
+    `Accessing workspace:` line, up to the next blank line (a long path wraps over several lines)."""
+    head = next((i for i in range(len(lines) - 1, -1, -1) if TRUST_HEAD_RE.match(lines[i])), None)
+    if head is None:
+        return None
+    idx, i = [], head + 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    while i < len(lines) and lines[i].strip():
+        idx.append(i)
+        i += 1
+    return (idx, "".join(lines[j].strip() for j in idx)) if idx else None
+
+
+def trust_options(text: str) -> list[tuple[int, bool, str]]:
+    """(line index, highlighted, text) of every line between the workspace path and the `Enter to confirm` footer
+    that is a highlighted line or one of the two trust options. Empty when the prompt has no footer."""
+    lines = lines_of(text)
+    span = trust_path_span(lines)
+    footer = next((i for i in range(len(lines) - 1, -1, -1) if TRUST_FOOTER_RE.search(lines[i])), None)
+    if span is None or footer is None or footer < span[0][-1]:
+        return []
+    rows = []
+    for i in range(span[0][-1] + 1, footer):
+        m = TRUST_ROW_RE.match(lines[i])
+        if m and (m.group("cur") or m.group("text") in (TRUST_OPTION, "No, exit")):
+            rows.append((i, bool(m.group("cur")), m.group("text")))
+    return rows
 
 
 def menu_block(text: str) -> list[tuple[int, str]]:

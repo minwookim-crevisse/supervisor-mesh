@@ -23,17 +23,27 @@ checkout under test as the working directory and `SMV=.claude/skills/verify-supe
 
 - Type one line per `send`. Typed text carries no backticks, no `$`, no `@` (it opens file autocomplete) and no newline.
   The dispatch skill strips backticks and `$` itself, so keep work orders plain words.
-- Follow every `send` with a `wait`. Exits 10 to 13 mean stop and ask the operator, then run the `resume:` command
+- Follow every `send` with a `wait`. Exits 10 to 14 mean stop and ask the operator, then run the `resume:` command
   the STOP line prints (`../SKILL.md`, Stops and resume). Exit 124 means capture and report;
   never resend a slash command blindly.
 - Answer the plugin's own conversational questions only with the scripted replies in the feature file. Anything else is
   an unscripted question: stop and ask.
 - Create fixtures with `"$SMV" seed`, never through the pane and never inside the checkout.
-- Never press keys into a dialog, menu or prompt. Only the operator does that. The one exception is `"$SMV" scope-pick`
-  on the `/plugin install` scope menu, which presses Enter only on a verified highlight.
+- Never press keys into a dialog, menu or prompt. Only the operator does that. The exceptions are `"$SMV" scope-pick`
+  on the `/plugin install` scope menu, which presses Enter only on a verified highlight, and a folder-trust prompt
+  that the operator's own trust-delegation file covers (`../SKILL.md`, Hard rules 1 and 9).
 - Take a `hash` before and after every journey and compare with `hash-diff`. When a journey must change files, name each
   expected change with `--allow "ADDED <path>"`, `--allow "MISSING <path>"` or `--allow "CHANGED <path>"` (relative
   scratch-project paths only); every other change, and every allowed change that did not happen, fails.
+- On a project that went through `mesh_init` (the operator-event hook is in `.claude/settings.json`), every prompt
+  typed into the PM pane writes `.mesh/events.jsonl` and `.mesh/state.json`, so a journey that must write nothing is
+  never literally `IDENTICAL` there. Take a `state-check` next to each `hash` (same label) and compare with
+  `hash-diff A B --hook-events N --state-before A --state-after B`, N being the PM prompts typed in between: it allows
+  exactly those two changes, and only when the extracts show `+N` operator events and no other document change
+  (`ONLY HOOK WRITES`). Any other change still fails. A journey on a project without the hook keeps the plain form.
+- Some slash commands are operator_only (`mesh_status` `next` says so, for example `/supervisor-mesh:spawn-roles` and
+  `/supervisor-mesh:run`). When smv types one, add `--operator-stand-in "<why>"` to the `send`: the line is marked in
+  `sends.log`, `notes.md` and `run.json` (`stand_ins`), and the report names it as a stand-in.
 
 ## Proof and skip reporting
 
@@ -48,7 +58,7 @@ checkout under test as the working directory and `SMV=.claude/skills/verify-supe
 - Record the feature ID and the entry point (the exact typed line) with every artifact you cite in the report. Name
   every result proven only offline (`"$SMV" selftest`) as such (`../SKILL.md`, Known gaps).
 - Report an unreachable path with the attempted command, the exit code and the unmet precondition. Report a stop (10 to
-  13) with the capture path and the operator's answer (smv only infers that one came; ask the operator for it).
+  14) with the capture path and the operator's answer (smv only infers that one came; ask the operator for it).
 - Do not report a skipped entry point as verified through a different path. The marketplace is always declared with the
   CLI at project scope, from a commit export under a scratch name; report it as a stand-in for the slash
   `/plugin marketplace add` and for the README's GitHub source, neither of which is exercised.

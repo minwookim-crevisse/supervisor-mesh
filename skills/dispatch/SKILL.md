@@ -30,9 +30,11 @@ CLI fallback with the same behaviour: `.mesh/bin/mesh work_dispatch --item-id <W
    Discipline: think before coding, simplicity first, surgical changes, goal-driven.
    Evidence-first DoD: captured command output or exit code; LIVE evidence for render, write, money and auth.
    Constraints: coordination docs are read-only (ask the orchestrator), no secrets or .env content, no worktree-destroying git commands, push is Ship only.
+   Worktrees: yours goes at <durable root>/<item id>/wt and intermediate patches at <durable root>/<item id>/patches/ (the durable root is named below), never under /tmp or a session scratchpad; at each GREEN slice of a long attempt, save git diff there as a patch.
    Workers: each worker is your in-process subagent (your provider's subagent tool): brief it, receive its output directly, verify, send rework to it. Only if this order explicitly asks for a separate worker agent: label it worker-of=<your role>, make its last step a projmux agent message send with message-ref <WO>-done, and wait with projmux agent wait uid:<worker> --until idle --timeout <duration>.
    Report: PASS only with evidence attached, to the orchestrator.
    ```
+   Constraint on worktrees: worktrees and intermediate patches go under the durable root, never under /tmp or a session scratchpad. The durable root is `${XDG_CACHE_HOME:-~/.cache}/supervisor-mesh/worktrees/<project dir name>-<first 8 hex of sha256 of the project's realpath>`; after the pointer, add the line `Durable root: <that root as an absolute path> (worktree <root>/<item id>/wt, patches <root>/<item id>/patches/)` (`work_dispatch` adds it for you).
 4. **Payload hygiene.** The text goes through a shell: strip backticks, `$` and `$(` from the payload (rephrase code as plain words or reference a file path instead).
 5. **Send from a managed pane.** Dispatch must run in a projmux-managed agent pane (normally the orchestrator's), because projmux uses the sender's pane as its identity:
    `projmux agent message send uid:<agent-uid> --source uid:<your own agent uid> -- "<order>"` — capture the receipt (expect `delivered`).

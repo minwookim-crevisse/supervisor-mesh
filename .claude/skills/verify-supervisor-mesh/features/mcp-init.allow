@@ -1,5 +1,7 @@
-# What mesh_init apply (stack none) changes in an empty scratch project, at commit a1bb251 (WO-0024 live run 1):
-# 16 files plus the state lock file (F11), and the hook and deny rules merged into the scratch settings.
+# What mesh_init apply (stack none) changes in an empty scratch project: 18 files (mesh/init.py COMMON, AGENTS.md,
+# .gitignore and the four .mesh files; live in WO-0060 at 82e245e, create 18) plus the state lock file (F11), and the
+# hook and deny rules merged into the scratch settings. tests/test_wo0054.py derives the list from mesh/init.py.
+# Not listed (outside the scratch project, not hashed, not in summary.create): the WO-0063 durable worktree root.
 # Used by features/mcp.md: "$SMV" hash-diff pre-mcp post-init --allow-file <this file>. Re-check after templates change.
 ADDED .github/workflows/housekeeping.yml
 ADDED .gitignore
@@ -13,9 +15,11 @@ ADDED docs/conventions/constraints.md
 ADDED docs/conventions/glossary.md
 ADDED docs/decisions/0001-decision-log.md
 ADDED docs/harness/part-b-checklist.md
+ADDED docs/reference/README.md
 ADDED scripts/audit.sh
 ADDED scripts/gc/README.md
 ADDED scripts/gc/check_docs_drift.py
 ADDED scripts/gc/check_structure.py
+ADDED scripts/verify.sh
 ADDED tests/README.md
 CHANGED .claude/settings.json

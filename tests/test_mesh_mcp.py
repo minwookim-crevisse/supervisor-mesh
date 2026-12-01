@@ -393,11 +393,12 @@ class RecoveryOnStartTests(McpCase):
     def test_on_start_an_attempting_keypress_becomes_unknown_and_an_unsent_dispatch_is_replayed(self):
         from dataclasses import replace
 
-        from mesh import dispatch
+        from mesh import dispatch, git
         from mesh.model import ActionKind, EventUse, PendingAction
 
         item = item_in(Phase.READY, contract=contract(version=1))
-        sha = dispatch.text_sha256(dispatch.compose(item, self.project, "mesh-WO-0001-d1"))
+        wt = git.durable_root(self.project, {**os.environ, "HOME": str(self.fakes.dir / "home")})  # the server's env
+        sha = dispatch.text_sha256(dispatch.compose(item, self.project, "mesh-WO-0001-d1", wt))  # WO-0063 D2
         send = PendingAction(
             "WO-0001-d1",
             ActionKind.DISPATCH_SEND,

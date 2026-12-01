@@ -12,7 +12,7 @@ from _mesh_fakes import Fakes, parse_caller, work_order
 from test_mesh_state import contract, doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
-from mesh import companions, dispatch, tools  # noqa: E402
+from mesh import companions, dispatch, git, tools  # noqa: E402
 from mesh.model import Phase, Scope  # noqa: E402
 from mesh.store import Store, load_doc  # noqa: E402
 
@@ -232,7 +232,8 @@ class WorkDispatchTests(WireCase):
         self.fakes.agent("be-uid", "backend", self.root)
         result = self.dispatch(MESH_FAKE_PEEK=str(self.root / ".mesh" / "state.json"))
         self.assertTrue(result.ok, result.data)
-        text = dispatch.compose(self.store.read().doc.items["WO-0001"], self.root, "mesh-WO-0001-d1")
+        wt = git.durable_root(self.root, {"HOME": str(self.home)})  # WO-0063 D2: the order names the durable root
+        text = dispatch.compose(self.store.read().doc.items["WO-0001"], self.root, "mesh-WO-0001-d1", wt)
         (action,) = self.actions()
         self.assertEqual(
             dict(action.payload),

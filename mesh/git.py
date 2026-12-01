@@ -8,6 +8,7 @@ cannot answer (not a repo, spawn error, timeout) yields None: the fact is unavai
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 import re
 import shutil
@@ -120,3 +121,65 @@ def reap_worktrees(root: str | os.PathLike, env: Mapping[str, str]) -> int:
             shutil.rmtree(parent, ignore_errors=True)
             removed += 1
     return removed
+
+
+# ---------------------------------------------------------------- WO-0063 (PF-020): the durable worktree root
+WORKTREES_DIR = ("supervisor-mesh", "worktrees")
+TMP_DIRS = ("/tmp",)  # a reboot may empty these (systemd-tmpfiles); $TMPDIR, when set, counts too
+SCRATCHPAD = "/scratchpad/"  # a Claude Code session scratchpad (it lives under /tmp)
+
+
+def _cache_base(env: Mapping[str, str]) -> tuple[Path, str] | None:
+    """${XDG_CACHE_HOME:-~/.cache} from `env` (XDG: a relative or empty value is ignored), with its display form."""
+    xdg = env.get("XDG_CACHE_HOME", "")
+    if os.path.isabs(xdg):
+        return Path(xdg), "$XDG_CACHE_HOME"
+    home = env.get("HOME", "")
+    return (Path(home) / ".cache", "~/.cache") if os.path.isabs(home) else None
+
+
+def _leaf(root: str | os.PathLike) -> str:
+    real = os.path.realpath(root)
+    return f"{Path(real).name}-{hashlib.sha256(os.fsencode(real)).hexdigest()[:8]}"
+
+
+def durable_root(root: str | os.PathLike, env: Mapping[str, str]) -> Path | None:
+    """THE durable worktree root of a project (D1): ${XDG_CACHE_HOME:-~/.cache}/supervisor-mesh/worktrees/<project dir
+    name>-<first 8 hex of sha256(realpath(root))>. An item's worktree goes at <root>/<item id>/wt, its patches at
+    <root>/<item id>/patches/ (PM ruling a1 Q1). None when `env` names neither cache dir nor HOME."""
+    base = _cache_base(env)
+    return base[0].joinpath(*WORKTREES_DIR, _leaf(root)) if base else None
+
+
+def durable_root_display(root: str | os.PathLike, env: Mapping[str, str]) -> str | None:
+    """The same root with its base unexpanded (`~/.cache` or `$XDG_CACHE_HOME`): the mesh_init row names no absolute
+    path."""
+    base = _cache_base(env)
+    return "/".join((base[1], *WORKTREES_DIR, _leaf(root))) if base else None
+
+
+def scratch_path(path: str | os.PathLike, env: Mapping[str, str]) -> bool:
+    """`path` (resolved) is under /tmp, under $TMPDIR (if set) or inside a session scratchpad: a reboot can empty it."""
+    real = os.path.realpath(path)
+    dirs = [*TMP_DIRS, *([env["TMPDIR"]] if env.get("TMPDIR") else [])]
+    for d in dirs:
+        top = os.path.realpath(d)
+        if real == top or real.startswith(top.rstrip(os.sep) + os.sep):
+            return True
+    return SCRATCHPAD in real + "/"
+
+
+def worktree_paths(root: str | os.PathLike, env: Mapping[str, str]) -> tuple[str, ...] | None:
+    """The resolved paths `git worktree list --porcelain` lists for `root` (the main worktree first). None when git
+    could not answer (not a repo, spawn error, timeout)."""
+    res = _git(root, env, "worktree", "list", "--porcelain")
+    if not res.ok:
+        return None
+    paths = (line[len("worktree ") :] for line in res.out.split("\n") if line.startswith("worktree "))
+    return tuple(os.path.realpath(p) for p in paths)
+
+
+def mesh_verify_worktree(path: str) -> bool:
+    """A mesh-owned disposable verify worktree (`worktree` above: <system temp>/mesh-wt-*/wt), reaped by mesh."""
+    p = Path(path)
+    return p.name == "wt" and p.parent.name.startswith(WT_PREFIX)

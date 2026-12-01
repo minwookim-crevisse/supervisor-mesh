@@ -14,6 +14,7 @@ Tier-0 PM orchestrator / Tier-1 role leads (you) / Tier-2 workers.
 - Scope boundary: dispatch to a **same-role** worker only. Never dispatch to another role — that is the PM's job.
 - commit / push: only the Ship role pushes, and only after verification. Every other role stops at "verified, ready".
 - Coordination docs (tracker / roadmap / status / decision log) are written by the PM alone. You are read-only on them; report through your own report file and ask the PM to update.
+- Worktrees and intermediate patches go under the durable root named in the dispatch header (`<durable root>/<item id>/wt`, patches in `<durable root>/<item id>/patches/`), never under `/tmp` or a session scratchpad: a reboot can empty those.
 
 ## Work discipline — Karpathy 4
 1. Think before coding — state assumptions; if ambiguous, surface options, don't guess silently.

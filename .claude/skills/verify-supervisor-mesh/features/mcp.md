@@ -84,8 +84,10 @@ Preconditions:
   "$SMV" doctor
   "$SMV" hash --label pre-mcp
   ```
-- **`/mcp` lists the server.** `/mcp` opens a dialog, so `wait` stops with `13`: that is expected. `mcp-check` reads
-  the screen without pressing a key and ends `mcp-check: PASS` (a `supervisor-mesh` line shows connected, none shows a
+- **`/mcp` lists the server.** `/mcp` opens a dialog, so `wait` stops with `13` and the `/mcp` STOP line (the dialog
+  is recognised by its `MCP servers` / `N servers` / `Built-in MCPs` / `Plugin MCPs` lines and the tool-count line,
+  WO-0054; an exit `124` here means Claude Code changed the dialog: capture and report). `mcp-check` reads the screen
+  without pressing a key and ends `mcp-check: PASS` (a `supervisor-mesh` line shows connected, none shows a
   failure). Then stop: the operator closes the dialog (Esc). Resume with `wait --ready`.
   ```
   "$SMV" send --text "/mcp"
@@ -125,13 +127,25 @@ Preconditions:
   ```
 - **`mesh_init` apply.** `mcp-calls --mesh-init apply` ends `PASS` only on a call with `applied=True`,
   `exit_code 0` and the dry run's `plan_id` both as its argument and in its result. `hash-diff` ends `ONLY ALLOWED
-  CHANGES` against `mcp-init.allow`: 16 files, the state lock `.mesh/state.lock` (F11) and the CHANGED
-  `.claude/settings.json` (at a1bb251; after a template change, re-derive the list from the diff and report it).
-  `state-check` ends `PASS` and writes `evidence/state/init.json`.
+  CHANGES` against `mcp-init.allow`: 18 files (`mesh/init.py` `COMMON`, `scripts/verify.sh` and
+  `docs/reference/README.md` included, plus `AGENTS.md`, `.gitignore` and four `.mesh` files; create 18, live in
+  WO-0060), the state lock `.mesh/state.lock` (F11) and the CHANGED `.claude/settings.json`.
+  `tests/test_wo0054.py` derives the list from the checkout's `mesh/init.py`; after a template or init change,
+  `selftest` goes red until the allow file and the count below follow it. `state-check` ends `PASS` and writes
+  `evidence/state/init.json`. Since WO-0063 the apply also creates one directory OUTSIDE the project, the durable
+  worktree root `${XDG_CACHE_HOME:-~/.cache}/supervisor-mesh/worktrees/proj-<8 hex of sha256(realpath of the scratch
+  project)>` (mode 0700; a `CREATE` row marked outside, not counted in `summary.create` and not in the hash lists).
+  It is run-scoped (its name derives from this run's scratch path) but lies in the user's cache dir, which `smv`
+  never writes: cleanup does not remove it. Record it with `mesh-status --expect worktrees.root_outside=False`
+  (`root_outside` is True only for a root under /tmp, TMPDIR or a session scratchpad, which `mesh_status` then names
+  as a `next` hint; `worktrees.root` is kept home-relative). `worktrees.main_outside` is True when `SCRATCH_ROOT` is
+  such a path (a throwaway run): record its value, it is not a finding of the run. Name the root in the report as
+  left behind, and remove it after cleanup only by that exact path once it holds no worktree (an item's worktree
+  goes under it at `<item id>/wt`). The dispatch header names this root in a `Durable root:` line (WO-0063).
   ```
   "$SMV" send --text "Call mesh_init with apply true, stack none and the dry run plan_id. Change nothing else."
   "$SMV" wait --timeout 600
-  "$SMV" mcp-calls --since-last-send --mesh-init apply --expect-field mesh_init:summary.create=16
+  "$SMV" mcp-calls --since-last-send --mesh-init apply --expect-field mesh_init:summary.create=18
   "$SMV" hash --label post-init
   "$SMV" hash-diff pre-mcp post-init --allow-file .claude/skills/verify-supervisor-mesh/features/mcp-init.allow
   "$SMV" state-check --label init
@@ -146,7 +160,11 @@ Preconditions:
   "$SMV" state-check --label hook --baseline init --expect-operator-delta 1 --expect-operator-from-pm
   ```
 - **Verify config and baseline commit.** `mesh-config` is the operator's hand edit (the D96 deny rules keep the PM's
-  file tools off `.mesh/`): one verify command `test -f docs/smv-probe.md`. The PM commits the scaffold; the item's
+  file tools off `.mesh/`): one verify command `test -f docs/smv-probe.md`. Any other scratch config key the order
+  needs (for example `[pane_command] render_wait_s = 15`) goes through `config-set`, one key per call: it edits only
+  a file inside the scratch project, records the sha256 before and after and the one-key diff in its step file, and
+  parses the result back with tomllib (`config-set: PASS`); name each one as an operator stand-in edit in the report,
+  for example `"$SMV" config-set --key pane_command.render_wait_s --value 15`. The PM commits the scaffold; the item's
   `start` needs a known HEAD. The commit uses the repo-local identity `launch` set (`smv` / `smv-qa`, F12; never a
   global one). A `git` permission prompt is stop `11`.
   ```
@@ -155,9 +173,10 @@ Preconditions:
   "$SMV" wait --timeout 600
   "$SMV" cmd --label head-baseline -- git log --oneline -1
   ```
-- **Spawn the lead.** As `spawn-roles.md`: `spawn-check` ends `spawn-check qa: PASS`.
+- **Spawn the lead.** As `spawn-roles.md`: `spawn-check` ends `spawn-check qa: PASS`. `spawn-roles` is an
+  operator_only command (`mesh_status` `next`), so smv types it as a recorded stand-in.
   ```
-  "$SMV" send --text "/supervisor-mesh:spawn-roles qa"
+  "$SMV" send --text "/supervisor-mesh:spawn-roles qa" --operator-stand-in "spawn-roles is operator_only"
   "$SMV" wait --timeout 900
   "$SMV" spawn-check --role qa --wait 300
   ```
@@ -172,6 +191,17 @@ Preconditions:
   "$SMV" wait --timeout 600
   "$SMV" mcp-calls --since-last-send --expect work_transition
   "$SMV" state-check --label ready --item "$ITEM" --expect-phase ready --expect-verbs new,ready
+  ```
+- **Work order.** `work_dispatch` refuses with `work_order_missing` until `docs/work-orders/$ITEM.md` (or the
+  contract's `scope.work_order`) is a file in the project (D117 (4)). Two paths, name the one used in the report:
+  (A) the operator's own path, `/supervisor-mesh:run <goal>` typed into the PM pane (an operator_only command:
+  `send --operator-stand-in`): the PM writes the work order itself, then readies and dispatches it (WO-0060 E1);
+  (B) this recipe's tool walk: `seed` writes a plain work order and the PM commits it, touching only that path.
+  ```
+  "$SMV" seed --file "docs/work-orders/$ITEM.md" --line "# $ITEM" --line "Mission: commit a new docs/smv-probe.md."
+  "$SMV" send --text "Commit docs/work-orders/$ITEM.md with git, message smv work order. Change no other file."
+  "$SMV" wait --timeout 600
+  "$SMV" cmd --label work-order-commit -- git show --stat --oneline HEAD
   ```
 - **`work_dispatch`.** The result shows `dispatch.sent=True` and a `dispatch.message_ref`.
   ```
@@ -225,7 +255,9 @@ Preconditions:
   "$SMV" capture --agent role:qa --label f15-lead
   ```
 - **(g) all eleven tools.** `mcp-calls --all-tools` ends `PASS`: every tool the export's `mesh/tools.py` registers
-  has a call with a result, all with the one prefix (e).
+  has a call with a result, all with the one prefix (e). It reads every transcript smv has seen for the agent (a
+  `/clear` or a resume starts a new file; `send` records the path before it types), so calls made before a `/clear`
+  count.
   ```
   "$SMV" send --text "Call mesh_status, mesh_metrics, work_list and work_show for $ITEM; report ok or the error code."
   "$SMV" wait --timeout 900
@@ -274,6 +306,10 @@ Preconditions:
   commit. A lead that edits without committing fails `submit` (commit unchanged), which is a finding about the work
   order, not the harness.
 - `msg-probe` makes the PM take a turn (it replies `ack`); wait for it before the next `send`.
+- `mesh-status --label L [--expect PATH=VALUE ...]` extracts the project-view keys of the last `mesh_status` result
+  (`onboarding`, `next`, `pm_session`, `handoff`, `pm`, `leads[].uids`, `roles`, `worktrees`) and `mesh_metrics`'
+  `pm_context_resets` into `evidence/state/ms-<L>.json`, agent uids mapped to names (`pm`, the projmux name;
+  `<UNMAPPED>` is a FAIL), for example `--expect onboarding.stage=roles --expect next[0].operator_only=True`.
 - `mcp-calls` keeps the whitelisted fields of each result only (ids, phases, codes, plan id, attempt and evidence
   runs); a goal, a message or a path in a result never reaches the evidence. The `/mcp` screen parser and the MCP
   transcript fixtures are synthetic until the first live run: save the live captures (redacted) into

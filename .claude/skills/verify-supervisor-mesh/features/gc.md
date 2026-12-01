@@ -78,6 +78,10 @@ Preconditions:
 
 ## Gotchas
 
+- On a project with the mesh operator-event hook (after `mesh_init`), each `IDENTICAL` here is the hook form
+  (`README.md`, Driving conventions): `state-check` with each `hash`, then `hash-diff A B --hook-events N
+  --state-before A --state-after B`, N the prompts typed into the PM pane in between.
+
 - Seed with the exact names above. The skill text itself mentions `temp/backup`, so a loose pattern such as `temp_`
   proves nothing.
 - Never confirm a deletion in this journey. If the pane asks for permission to run `rm`, `wait` exits 11: stop and

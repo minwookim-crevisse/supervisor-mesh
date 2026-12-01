@@ -75,8 +75,9 @@ def refused(target: Path, rel: str, log: "Log") -> bool:
 @dataclass(frozen=True, slots=True)
 class Row:
     action: str  # CREATE | MERGE | SKIP | REFUSE (D111: the target resolves outside the project root)
-    path: str  # relative to the target, never absolute
+    path: str  # relative to the target, never absolute (an `outside` row: its unexpanded `~/...` form)
     note: str = ""
+    outside: bool = False  # WO-0063: the durable worktree root, outside the repo and outside the counts
 
     def line(self) -> str:
         return f"{self.action:<7} {self.path}{'  (' + self.note + ')' if self.note else ''}"
@@ -99,8 +100,8 @@ class Log:
     def __init__(self, dry: bool, echo: Callable[[str], None] | None = None):
         self.dry, self.rows, self.echo = dry, [], echo
 
-    def add(self, action: str, path: str, note: str = "") -> None:
-        row = Row(action, path, note)
+    def add(self, action: str, path: str, note: str = "", outside: bool = False) -> None:
+        row = Row(action, path, note, outside)
         self.rows.append(row)
         if self.echo:
             self.echo(row.line())
@@ -329,7 +330,9 @@ class MeshInitResult:
     hints: tuple[str, ...] = ()  # the scaffold's (D134), outside the plan_id
 
     def summary(self) -> dict[str, int]:
-        return {k.lower(): sum(1 for r in self.rows if r.action == k) for k in ("CREATE", "MERGE", "SKIP")}
+        """The repo-file counts: an `outside` row (the durable worktree root) is not a repo file."""
+        repo = [r for r in self.rows if not r.outside]
+        return {k.lower(): sum(1 for r in repo if r.action == k) for k in ("CREATE", "MERGE", "SKIP")}
 
 
 def _launcher(plugin_root: Path) -> str:
@@ -587,13 +590,34 @@ def ensure_state(root: Path, log: Log) -> dict:
     return info
 
 
+WORKTREE_ROOT_NOTE = "outside the repo: the durable worktree root (mode 0700)"
+
+
+def ensure_worktree_root(path: Path, display: str, log: Log) -> None:
+    """WO-0063 D1: the durable worktree root, created on apply only (mode 0700); an existing directory is kept as it
+    is. ONE row, marked `outside`, named by its unexpanded form (no absolute path in the plan)."""
+    if path.is_dir():
+        log.add("SKIP", display, "exists", outside=True)
+        return
+    if not log.dry:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir(mode=0o700)
+        path.chmod(0o700)  # the umask never widens or narrows it
+    log.add("CREATE", display, WORKTREE_ROOT_NOTE, outside=True)
+
+
 def _plan_id(stack: str | None, rows: tuple[Row, ...], legacy: dict) -> str:
     body = {"stack": stack, "rows": [[r.action, r.path, r.note] for r in rows], "legacy": legacy["mapping"]}
     return hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
 
 
 def _bootstrap(
-    root: Path, plugin_root: Path, stack: str, dry_run: bool, env: Mapping[str, str] | None = None
+    root: Path,
+    plugin_root: Path,
+    stack: str,
+    dry_run: bool,
+    env: Mapping[str, str] | None = None,
+    worktree_root: tuple[Path, str] | None = None,
 ) -> MeshInitResult:
     sc = scaffold(root, stack, dry_run, env=env)
     if sc.stack is None:
@@ -606,6 +630,8 @@ def _bootstrap(
     write_new(root, ".mesh/.gitignore", MESH_GITIGNORE, log)
     write_launcher(root, plugin_root, log)
     merge_hook(root, log)
+    if worktree_root is not None:
+        ensure_worktree_root(*worktree_root, log)
     rows = sc.rows + tuple(log.rows)
     return MeshInitResult(not dry_run, sc.stack, 0, rows, legacy, _plan_id(sc.stack, rows, legacy), sc.hints)
 
@@ -617,10 +643,12 @@ def mesh_init(
     apply: bool,
     plan_id: str | None,
     env: Mapping[str, str] | None = None,
+    worktree_root: tuple[Path, str] | None = None,
 ) -> MeshInitResult:
-    """The dry run, or the apply of exactly the plan the dry run returned (PlanChanged otherwise)."""
+    """The dry run, or the apply of exactly the plan the dry run returned (PlanChanged otherwise). `worktree_root`
+    (the tool passes `git.durable_root` and its display form) adds the WO-0063 outside row."""
     root = Path(root).resolve()
-    preview = _bootstrap(root, plugin_root, stack, dry_run=True, env=env)
+    preview = _bootstrap(root, plugin_root, stack, dry_run=True, env=env, worktree_root=worktree_root)
     if not apply or preview.exit_code:
         return preview
     if plan_id != preview.plan_id:
@@ -628,4 +656,4 @@ def mesh_init(
     outside = [r.path for r in preview.rows if r.action == "REFUSE"]
     if outside:
         raise OutsideRoot(f"refused: {', '.join(outside)} resolve outside the project root (D111); nothing was written")
-    return _bootstrap(root, plugin_root, stack, dry_run=False, env=env)
+    return _bootstrap(root, plugin_root, stack, dry_run=False, env=env, worktree_root=worktree_root)

@@ -857,7 +857,7 @@ class Case(unittest.TestCase):
         self._tmp.cleanup()
 
 
-WO0045_KEYS = ("roles", "pm", "pm_session", "onboarding", "next", "handoff")
+WO0045_KEYS = ("roles", "pm", "pm_session", "onboarding", "next", "handoff", "worktrees")  # + WO-0063
 
 
 def legacy_projection(status: str) -> str:

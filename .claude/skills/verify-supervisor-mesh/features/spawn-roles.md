@@ -28,7 +28,8 @@ Preconditions:
 - For `spawn-project-role`, `features/add-agent.md` has run.
 
 - **Spawn.** Type the command for one role. `wait` exits `0`; stderr shows
-  `recorded agent agent-... (creator uid:<PM uid>)` as soon as the new pane exists.
+  `recorded agent agent-... (creator uid:<PM uid>)` as soon as the new pane exists. On a mesh project
+  (`mesh_status` `next` marks it operator_only) add `--operator-stand-in "spawn-roles is operator_only"` to the `send`.
   ```
   "$SMV" send --text "/supervisor-mesh:spawn-roles qa"
   "$SMV" wait --timeout 900

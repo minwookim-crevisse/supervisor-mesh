@@ -146,9 +146,42 @@ LEAD_REGISTRATION = Hint(
 )
 
 
+# ---------------------------------------------------------------- WO-0063 (PF-020): worktrees a reboot can lose
+WORKTREES_MAIN_OUTSIDE = Hint(  # PM ruling a2 Q2, verbatim
+    "worktrees.main_outside",
+    "this project's clone is under a temporary directory and a reboot can delete uncommitted work: clone or move it "
+    "to a durable path",
+)
+WORKTREES_ROOT_OUTSIDE = Hint(
+    "worktrees.root_outside",
+    "the durable worktree root {root} is under /tmp, TMPDIR or a session scratchpad, so a reboot can empty it: point "
+    "XDG_CACHE_HOME (or HOME) of the MCP server at a disk path, restart the pane, then run mesh_init (dry run, then "
+    "apply) to create the new root",
+)
+WORKTREES_OUTSIDE = Hint(
+    "worktrees.outside",
+    "worktrees a reboot can empty (under /tmp, TMPDIR or a scratchpad): {detail}; ask the owning lead to commit or "
+    "save a patch, then move each with `git worktree move <path> {root}/<item id>/wt`",
+)
+WORKTREE_CLEANUP = Hint(
+    "worktrees.cleanup",
+    "{detail} is closed and its worktree is still registered: ask its lead to run `git worktree remove {path}`, then "
+    "`git worktree prune`",
+)
+
+
 def catalogue() -> tuple[Hint, ...]:
     """Every `Hint` (U2: unique ids; an operator_only hint names its `/` command)."""
-    return (*STAGE_HINTS.values(), *STALL_HINTS.values(), LEAD_REGISTRATION, PM_RESUME)
+    return (
+        *STAGE_HINTS.values(),
+        *STALL_HINTS.values(),
+        LEAD_REGISTRATION,
+        PM_RESUME,
+        WORKTREES_MAIN_OUTSIDE,
+        WORKTREES_ROOT_OUTSIDE,
+        WORKTREES_OUTSIDE,
+        WORKTREE_CLEANUP,
+    )
 
 
 # ---------------------------------------------------------------- WO-0062 (PF-019): a newer state.json than this server

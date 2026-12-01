@@ -10,11 +10,13 @@ Every subcommand except launch takes --run <scratch-root>/<run-id> (or reads SMV
 exit: 0 ok · 1 check failed · 2 usage/precondition (also a refused --allow) · 3 pane not ready
       4 cleanup stop: an agent this run did not record, or a process left inside the scratch project
       10 trust prompt · 11 permission prompt · 12 plugin scope menu, or scope-pick could not verify the highlight
-      13 unscripted dialog or question · 21 a different 'supervisor-mesh' marketplace is registered · 124 timeout
+      13 unscripted dialog or question (also the /mcp dialog) · 14 account usage limit on the pane
+      21 a different 'supervisor-mesh' marketplace is registered · 124 timeout
 """
 import argparse
 import contextlib
 import datetime as dt
+import fnmatch
 import hashlib
 import hmac
 import json
@@ -41,6 +43,7 @@ sys.dont_write_bytecode = True  # the FakeSlack import must never write __pycach
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from smv_screen import (  # noqa: E402
     SCOPE_OPTION,
+    TRUST_OPTION,
     box_holds,
     box_is_empty,
     drop_map,
@@ -52,6 +55,8 @@ from smv_screen import (  # noqa: E402
     menu_options,
     permission_mode,
     screen_state,
+    trust_options,
+    trust_path_span,
 )
 
 PLUGIN_NAME = "supervisor-mesh"  # the plugin's own name (marketplace.json plugins[0].name): never renamed
@@ -78,15 +83,26 @@ FAKE_TOKEN = "xoxb-" + "fake"  # four characters after the prefix: never a real 
 FAKE_USER = "UOP"
 FAKE_CHANNEL = "CTEST"
 DONE = {"response_complete", "idle"}
-STOP_CODES = {"trust": 10, "permission": 11, "scope-menu": 12, "dialog": 13}
+STOP_CODES = {"trust": 10, "permission": 11, "scope-menu": 12, "dialog": 13, "mcp": 13, "usage-limit": 14}
 RESUME = {  # the one resume command per stop, pasteable; SKILL.md quotes these verbatim
     "trust": '"$SMV" wait --ready --settle 3',
     "permission": '"$SMV" wait',
     "dialog": '"$SMV" wait',
+    "mcp": '"$SMV" mcp-check',
+    "usage-limit": '"$SMV" wait --ready --settle 3',
     "scope-menu": '"$SMV" scope-pick',
     "scope-pick": '"$SMV" wait --ready && "$SMV" plugin-check',
 }
+RENDER_WAIT_S = 12  # send: how long the typed text may take to show in the input box before Enter (WO-0054)
+MCP_LINE_RE = re.compile(r"supervisor-mesh|MCP|[Ss]erver", re.I)
 TS_RE = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?")
+# WO-0054: a raw Claude session id (projmux prints one in its `agent message send` warning) never reaches a step file
+UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+SESSION_PLACEHOLDER = "<session-id>"
+# WO-0054: files only the OPERATOR writes; smv reads them and never creates or edits them (SKILL.md, Hard rules)
+OPERATOR_DIR = ".config/supervisor-mesh-qa"
+TRUST_DELEGATION = "trust-delegation.toml"
+ISOLATION_ALLOW = "isolation-allow.toml"
 
 
 # ---------------------------------------------------------------- basics
@@ -256,11 +272,12 @@ class Run:
     def cmd(self, label: str, argv: list[str], cwd=None, timeout: int = 120, echo: bool = True,
             env=None) -> tuple[int, str, str]:
         started = now_iso()
-        code, out, err = sh(argv, cwd=cwd, timeout=timeout, env=env)
+        code, raw_out, raw_err = sh(argv, cwd=cwd, timeout=timeout, env=env)
         sid = self.next_id(label)
+        (out, n_out), (err, n_err) = (UUID_RE.subn(SESSION_PLACEHOLDER, x) for x in (raw_out, raw_err))
         kept_out, d_out = redact(self, out.split("\n"))
         kept_err, d_err = redact(self, err.split("\n"))
-        dropped = d_out + d_err
+        dropped = d_out + d_err + Counter({"session-uuid (replaced)": n_out + n_err} if n_out + n_err else {})
         rec = (f"$ {' '.join(argv)}\n# cwd: {cwd or os.getcwd()}\n# started: {started}  ended: {now_iso()}\n"
                f"# exit: {code}\n# output lines dropped by redaction: {sum(dropped.values())}\n"
                f"--- stdout\n" + "\n".join(kept_out) + "\n--- stderr\n" + "\n".join(kept_err) + "\n")
@@ -271,7 +288,7 @@ class Run:
             print(f"[{sid}] exit={code}  $ {' '.join(argv)}")
             for line in (out + err).rstrip().splitlines()[-25:]:
                 print(f"    {line}")
-        return code, out, err
+        return code, raw_out, raw_err
 
     def note(self, text: str) -> None:
         with (self.ev / "notes.md").open("a") as f:
@@ -548,7 +565,8 @@ def record_answer(run: Run, agent: str, text: str) -> None:
 
 
 def stop_message(run: Run, agent: str, state: str, text: str) -> int:
-    path = run.save_pane(f"stop-{state}", text, "menu" if state == "scope-menu" else "dialog")
+    kind = {"scope-menu": "menu", "mcp": "match", "usage-limit": "state"}.get(state, "dialog")
+    path = run.save_pane(f"stop-{state}", text, kind, MCP_LINE_RE if state == "mcp" else None)
     pane_uid = (run.data.get("panes", {}).get(agent) or {}).get("pane_uid", "?")
     print({
         "trust": "STOP (10): the folder-trust prompt is showing. Never answer it. Ask the operator to answer it "
@@ -560,6 +578,13 @@ def stop_message(run: Run, agent: str, state: str, text: str) -> int:
                       "At any other time, or when scope-pick itself exits 12, stop and ask the operator.",
         "dialog": "STOP (13): a dialog or question menu this run did not script is showing. Ask the operator; "
                   "after they answer, resume.",
+        "mcp": "STOP (13): the /mcp dialog is showing (expected right after smv send --text /mcp). Read it with "
+               "mcp-check (no key is pressed); then the operator closes it (Esc) and you run smv wait --ready. At any "
+               "other time, ask the operator.",
+        "usage-limit": "STOP (14): the pane shows an account usage limit (a 'Usage limit reached', 'limit resets' or "
+                       "'send a prompt to continue' line). It is not ready: nothing is typed. Ask the operator to "
+                       "restore the account (log in again, or wait for the reset) and to send one liveness prompt "
+                       "in the pane themselves; then resume.",
     }[state])
     print(resume_line(run, agent, state))
     print(f"capture: {path}")
@@ -596,6 +621,129 @@ def has_hook(s: dict | None) -> bool:
     return bool(s) and s.get("kind") not in (None, "", "-", "unknown") and s.get("observedAt") not in (None, "", "-")
 
 
+def operator_file(name: str) -> Path:
+    return Path.home() / OPERATOR_DIR / name
+
+
+def read_operator_toml(name: str) -> tuple[dict | None, str]:
+    """An operator-written file under ~/.config/supervisor-mesh-qa/, read only (smv never creates or edits it):
+    (its data, a description) when it is a regular file the operator alone can write, parses as TOML, names who
+    wrote it (`written_by`) and is not expired (`expires`: an ISO time or "none"); otherwise (None, why not)."""
+    path = operator_file(name)
+    where = home_rel(path)
+    if not path.exists() and not path.is_symlink():
+        return None, f"no {where} (only the operator writes it)"
+    if path.is_symlink() or not path.is_file():
+        return None, f"{where} is not a regular file"
+    if path.stat().st_mode & 0o022:
+        return None, f"{where} is group- or world-writable: not the operator's word alone"
+    try:
+        import tomllib
+        data = tomllib.loads(path.read_text())
+    except (ImportError, ValueError) as exc:
+        return None, f"{where} does not parse as TOML ({str(exc)[:80]})"
+    who, exp = data.get("written_by"), data.get("expires")
+    if not isinstance(who, str) or not who.strip():
+        return None, f"{where} names no written_by"
+    if exp != "none":
+        when = parse_ts(exp) if isinstance(exp, str) else None
+        if when is None:
+            return None, f"{where}: expires must be an ISO time or \"none\""
+        if when <= dt.datetime.now(dt.timezone.utc):
+            return None, f"{where} expired at {exp}"
+    return data, f"{where} (written by {who.strip()}, expires {exp})"
+
+
+def path_matches(real: str, patterns: list) -> str | None:
+    """The first operator pattern (a path prefix or a glob, `~` expanded; `*` also matches `/`) that the realpath or
+    one of its parent directories matches."""
+    cands = [real, *(str(x) for x in Path(real).parents)]
+    for pat in patterns:
+        if isinstance(pat, str) and pat.strip():
+            full = os.path.realpath(os.path.expanduser(pat.strip()))
+            if any(fnmatch.fnmatchcase(c, full) for c in cands):
+                return pat
+    return None
+
+
+def trust_delegated(run: Run, text: str) -> tuple[str | None, str]:
+    """(the matching delegation pattern, description) when the operator's trust-delegation file covers the
+    workspace the trust prompt shows; (None, why not) otherwise. The path is the prompt's own `Accessing
+    workspace:` line, realpath'ed (a symlink out of the delegated prefix never matches), and it must also lie
+    inside this run's directory."""
+    data, info = read_operator_toml(TRUST_DELEGATION)
+    if data is None:
+        return None, info
+    paths = data.get("paths")
+    if not isinstance(paths, list) or not paths:
+        return None, f"{info}: no paths list"
+    span = trust_path_span(lines_of(text))
+    if not span or not os.path.isabs(span[1]):
+        return None, "no absolute 'Accessing workspace:' path on the trust prompt"
+    real = os.path.realpath(span[1])
+    if not within(Path(real), run.root):
+        return None, f"the workspace {home_rel(real)} (realpath) is outside this run's directory"
+    hit = path_matches(real, paths)
+    return (hit, info) if hit else (None, f"the workspace {home_rel(real)} (realpath) matches no path in {info}")
+
+
+def trust_press(run: Run, agent: str, pane: str, text: str) -> int | None:
+    """WO-0054: answer a folder-trust prompt under the operator's standing, written delegation only. None: no
+    delegation covers it (the caller stops with 10, as without one). Otherwise move the highlight onto the exact
+    `Yes, I trust this folder` line one Down at a time, re-capturing after each key, press Enter only on that
+    verified highlight, and require the prompt gone afterwards: 0, recorded in run.json (trust_presses), notes.md
+    and sends.log. Any check that fails stops with 10 and nothing more is pressed."""
+    glob, info = trust_delegated(run, text)
+    if not glob:
+        print(f"trust delegation not used: {info}")
+        return None
+    caps = [str(run.save_pane("trust-delegated-start", text, "dialog"))]
+
+    def fail(why: str) -> int:
+        run.note(f"trust delegation: stopped without answering ({why}); {caps[-1]}")
+        print(f"trust delegation: {why}; nothing more is pressed")
+        return stop_message(run, agent, "trust", text)
+
+    for move in range(4):
+        opts = trust_options(text)
+        hl, yes = [o for o in opts if o[1]], [o for o in opts if o[2] == TRUST_OPTION]
+        if len(hl) != 1 or len(yes) != 1:
+            return fail(f"want one highlighted line and one '{TRUST_OPTION}' option, found {len(hl)} and {len(yes)}")
+        if hl[0][2] == TRUST_OPTION:
+            break
+        if move == 3 or hl[0][0] > yes[0][0]:
+            return fail("the highlight did not reach the trust option")
+        log_key(run, agent, pane, "KEY Down (trust delegation)")
+        run.keys(pane, "Down")
+        time.sleep(0.5)
+        text = run.capture(pane)
+        moved = [o for o in trust_options(text) if o[1]]
+        caps.append(str(run.save_pane(f"trust-delegated-Down-{move + 1}", text, "dialog")))
+        if len(moved) != 1 or moved[0][0] != hl[0][0] + 1:
+            return fail("Down did not move the highlight one line down")
+    caps.append(str(run.save_pane("trust-delegated-verified", text, "dialog")))
+    log_key(run, agent, pane, "KEY Enter (trust delegation)")
+    run.keys(pane, "Enter")
+    deadline = time.time() + budget(15)
+    while True:
+        time.sleep(0.5)
+        after = run.capture(pane)
+        if screen_state(after) != "trust" or time.time() >= deadline:
+            break
+    caps.append(str(run.save_pane("trust-delegated-after", after, "state")))
+    if screen_state(after) == "trust":
+        return fail("the trust prompt is still showing after Enter")
+    span = trust_path_span(lines_of(text))
+    entry = {"at": now_iso(), "agent": agent, "pane": pane, "workspace": home_rel(os.path.realpath(span[1])),
+             "pattern": glob, "file": info, "written_by": read_operator_toml(TRUST_DELEGATION)[0]["written_by"],
+             "captures": caps}
+    run.update(lambda d: d.setdefault("trust_presses", []).append(entry))
+    run.note(f"trust delegation: smv answered the folder-trust prompt on uid:{agent} ({pane}) for "
+             f"{entry['workspace']} under {info}, pattern {glob!r}; captures {caps[0]} -> {caps[-1]}")
+    print(f"trust delegation: pressed '{TRUST_OPTION}' for {entry['workspace']} ({info})")
+    return 0
+
+
 def wait_loop(run: Run, agent: str, timeout: int, ready: bool = False, expect: str | None = None,
               fail: str | None = None, poll: float = 3.0, settle: int = 0) -> int:
     """Stops come first: a trust, permission, scope-menu or unscripted dialog screen (or an approval / input
@@ -604,6 +752,7 @@ def wait_loop(run: Run, agent: str, timeout: int, ready: bool = False, expect: s
     send = run.data["sends"].get(agent)
     exp, bad = (re.compile(x) if x else None for x in (expect, fail))
     deadline, ready_since, quiet, last = time.time() + budget(timeout), None, 0, None
+    pressed = False  # one delegated trust answer per wait: a prompt that comes back is a stop
     if not (ready or exp or send):
         die("nothing to wait for: no smv send to this agent yet (use --ready or --expect)")
     while True:
@@ -615,6 +764,13 @@ def wait_loop(run: Run, agent: str, timeout: int, ready: bool = False, expect: s
             return 1
         text = run.capture(pane)
         st, s = screen_state(text), agent_status(agent)
+        if st == "trust" and not pressed:
+            rc = trust_press(run, agent, pane, text)
+            if rc is not None and rc != 0:
+                return rc
+            if rc == 0:
+                pressed = True
+                continue
         if st in STOP_CODES:
             return stop_message(run, agent, st, text)
         if s and s["kind"] == "approval_required":
@@ -750,9 +906,10 @@ def lead_tree(repo: Path) -> dict:
 def user_state(run: Run) -> dict:
     """Snapshot of everything a run must not change. Evidence-safe: digests and key paths, never values."""
     key = digest_key(run)
-    plugin_rows = sorted([str(p.get("id")), str(p.get("scope")), kd(key, p),
-                          p.get("scope") in ("project", "local") and same_path(p.get("projectPath"), run.proj)]
-                         for p in listing(["claude", "plugin", "list", "--json"], run.ev))
+    plugin_rows = sorted(([str(p.get("id")), str(p.get("scope")), kd(key, p),
+                           p.get("scope") in ("project", "local") and same_path(p.get("projectPath"), run.proj),
+                           row_fields(key, p)]
+                          for p in listing(["claude", "plugin", "list", "--json"], run.ev)), key=lambda r: r[:4])
     mrows = listing(["claude", "plugin", "marketplace", "list", "--json"], run.ev)
     mkts = sorted([str(m.get("name")), kd(key, m)] for m in mrows)
     cfg = claude_config_dir()
@@ -771,13 +928,50 @@ def user_state(run: Run) -> dict:
             "slack_default_state": slack, "lead_tree": lead_tree(run.repo)}
 
 
-def installed_scopes(path: Path, key: bytes | None) -> dict[str, list[list[str]]]:
-    """installed_plugins.json read in memory: per plugin id, each install entry's scope and a keyed digest of the
-    entry. Ids and scope names only (the same fields `claude plugin list` rows already keep), never a value."""
+def installed_scopes(path: Path, key: bytes | None) -> dict[str, list[list]]:
+    """installed_plugins.json read in memory: per plugin id, each install entry's scope, a keyed digest of the
+    entry and keyed digests per field (row_fields). Ids, scope and field names only, never a value."""
     data = jload(path.read_text(errors="replace")) if path.is_file() else None
     plugins = data.get("plugins") if isinstance(data, dict) else None
-    return {pid: sorted([str(x.get("scope")), kd(key, x)] for x in rows if isinstance(x, dict))
+    return {pid: sorted(([str(x.get("scope")), kd(key, x), row_fields(key, x)] for x in rows if isinstance(x, dict)),
+                        key=lambda r: r[:2])
             for pid, rows in (plugins or {}).items() if isinstance(rows, list)}
+
+
+AUTO_UPDATE_FIELDS = {"version", "gitCommitSha", "lastUpdated"}  # WO-0054: what a Claude Code auto-update rewrites
+
+
+def row_fields(key: bytes | None, row: dict) -> dict[str, str]:
+    """Keyed digests per field of one plugin row or install entry (field names in clear, never a value). A cache
+    path whose last component is the row's version also gets `installPath~`, the digest of its parent directory:
+    an auto-update moves the path to the new version's directory and nothing else."""
+    out = {str(k): kd(key, v) for k, v in row.items()}
+    ip, ver = row.get("installPath"), row.get("version")
+    if isinstance(ip, str) and ver is not None and posixpath.basename(ip.rstrip("/")) == str(ver):
+        out["installPath~"] = kd(key, posixpath.dirname(ip.rstrip("/")))
+    return out
+
+
+def auto_update_only(b: dict | None, n: dict | None) -> tuple[bool, list[str]]:
+    """(the change is an auto-update, the changed field names). Only version, gitCommitSha and lastUpdated may
+    change; installPath only to the new version's directory under the same parent; scope, installedAt and every
+    other field must be unchanged, and no field may appear or disappear."""
+    if not isinstance(b, dict) or not isinstance(n, dict):
+        return False, ["(no field digests in this snapshot)"]
+    changed = sorted(k for k in set(b) | set(n) if b.get(k) != n.get(k))
+    rest = set(changed) - AUTO_UPDATE_FIELDS - {"installPath"}
+    moved = "installPath" not in changed or ("version" in changed and "installPath~" in b
+                                            and b.get("installPath~") == n.get("installPath~"))
+    return bool(changed) and not rest and moved and set(b) == set(n), [k for k in changed if k != "installPath~"]
+
+
+def auto_update_scope(pid: str, scope: str) -> bool:
+    return scope in ("user", "managed", "builtin") or pid.endswith("@builtin")
+
+
+def excusable_missing(pid: str, scope: str) -> bool:
+    """Only a managed or builtin row may be excused when it disappears, and only by the operator's file."""
+    return scope in ("managed", "builtin") or pid.endswith("@builtin")
 
 
 def source_of(row: dict | None) -> dict | None:
@@ -797,21 +991,60 @@ def guard_checks(base: dict | None, now: dict | None, label: str) -> list[tuple[
              f"{show(base)} -> {show(now)}")]
 
 
+def auto_installed(base: dict, now: dict, notes: list[str], allow_missing: dict[str, str]
+                   ) -> tuple[set[str], set[str]]:
+    """installed_plugins.json, per plugin id: (ids whose only change is an auto-update of one user-scope entry,
+    ids whose entries all disappeared and that the operator's file excuses). Each gets a note line."""
+    bs, ns = base.get("installed_scopes") or {}, now.get("installed_scopes") or {}
+    auto, excused = set(), set()
+    for pid in sorted(set(bs) | set(ns)):
+        b, n = bs.get(pid) or [], ns.get(pid) or []
+        bd, nd = Counter(r[1] for r in b), Counter(r[1] for r in n)
+        if bd == nd:
+            continue
+        bl, nl = [r for r in b if not nd[r[1]]], [r for r in n if not bd[r[1]]]
+        if (len(bl) == len(nl) == 1 and bl[0][0] == nl[0][0] and auto_update_scope(pid, bl[0][0])
+                and auto_update_only(bl[0][2] if len(bl[0]) > 2 else None, nl[0][2] if len(nl[0]) > 2 else None)[0]):
+            auto.add(pid)
+            notes.append(f"user {USER_REGISTRY[1]}: {pid} ({bl[0][0]} scope) auto-update (info): changed "
+                         f"{auto_update_only(bl[0][2], nl[0][2])[1]} only")
+        elif b and not n and pid in allow_missing and all(excusable_missing(pid, r[0]) for r in b):
+            excused.add(pid)
+            notes.append(f"user {USER_REGISTRY[1]}: {pid} MISSING, excused by the operator ({allow_missing[pid]})")
+    return auto, excused
+
+
+def operator_allow_missing() -> tuple[dict[str, str], list[tuple[str, bool, str]]]:
+    """The operator's isolation-allow file: {plugin id: description} for each `[[plugin_row_missing]]` id that is a
+    managed/builtin row (`@builtin`; the scope is checked against the baseline in compare), plus info lines."""
+    data, info = read_operator_toml(ISOLATION_ALLOW)
+    if data is None:
+        return {}, [("operator isolation-allow file (info)", True, info)]
+    rows = data.get("plugin_row_missing") or []
+    ids = [r.get("id") for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str)]
+    return {i: info for i in ids}, [("operator isolation-allow file (info)", True,
+                                     f"{info}: plugin_row_missing {ids} (only managed/builtin rows are excusable)")]
+
+
 def write_snapshot(run: Run, label: str) -> dict:
     snap = user_state(run)
     (run.ev / "snapshots" / f"{label}.json").write_text(json.dumps(snap, indent=1))
     return snap
 
 
-def compare(base: dict, now: dict, phase: str, owned: tuple[str, str], declared: bool = False
-            ) -> tuple[list[str], list[str]]:
+def compare(base: dict, now: dict, phase: str, owned: tuple[str, str], declared: bool = False,
+            allow_missing: dict[str, str] | None = None) -> tuple[list[str], list[str]]:
     """(fails, notes). No flag excuses a fail: user settings, other plugin rows, the marketplace registry rows
     (the guard entry's source above all), the default Slack state dir and the lead tree must equal the baseline.
     `owned` is (scratch marketplace name, plugin id): phase 'doctor' tolerates this run's own install row and its
     scratch registry entry (`declared`: mkt-project declared it, so its name must be in the registry); phase
-    'cleanup' requires both gone."""
+    'cleanup' requires both gone. WO-0054: a user/managed/builtin row that only an auto-update changed (version,
+    gitCommitSha, lastUpdated; installPath to the new version's directory) is a note, not a fail; a managed/builtin
+    row that disappeared is a note only when `allow_missing` (the operator's isolation-allow file) names it."""
     fails, notes = [], []
+    allow_missing = allow_missing or {}
     mkt, pid = owned
+    auto_ok, excused = auto_installed(base, now, notes, allow_missing)
     run_owned = {USER_REGISTRY[0]: (mkt, None), USER_REGISTRY[1]: ("plugins", pid)}
     keyed = bool(base.get("keyed") and now.get("keyed"))
     bs, ns = base["files"][USER_SETTINGS], now["files"][USER_SETTINGS]
@@ -829,13 +1062,14 @@ def compare(base: dict, now: dict, phase: str, owned: tuple[str, str], declared:
             notes.append(f"user {rel} changed (sha256 {str(b['sha256'])[:12]} -> {str(n['sha256'])[:12]}, info): "
                          f"run-owned key paths {mine or '-'}; other key paths {other or '-'}")
             if rel == USER_REGISTRY[1]:  # installed_plugins.json: every changed key path must name @<scratch>
-                foreign = [key_path(r) for r in rows if not (r[1] == "plugins" and str(r[2]).endswith(f"@{mkt}"))]
+                foreign = [key_path(r) for r in rows if not (r[1] == "plugins" and (
+                    str(r[2]).endswith(f"@{mkt}") or r[2] in auto_ok or (r[0] == "MISSING" and r[2] in excused)))]
                 if not keyed:
                     fails.append(f"user {rel} changed and its key paths cannot be named (no digest key)")
                 elif foreign:
                     fails.append(f"user {rel}: changed key paths that do not name '@{mkt}': {foreign}")
-    user_b, user_n = ({(pid, d) for pid, rows in (x.get("installed_scopes") or {}).items() for sc, d in rows
-                       if sc == "user"} for x in (base, now))
+    user_b, user_n = ({(pid, d) for pid, rows in (x.get("installed_scopes") or {}).items() for sc, d, *_ in rows
+                       if sc == "user" and pid not in auto_ok and pid not in excused} for x in (base, now))
     if user_b != user_n:  # a user-scope install entry appeared, disappeared or changed: never this run's doing
         fails.append(f"user {USER_REGISTRY[1]}: user-scope entries changed for "
                      f"{sorted({pid for pid, _ in user_b ^ user_n})}")
@@ -847,10 +1081,27 @@ def compare(base: dict, now: dict, phase: str, owned: tuple[str, str], declared:
     if nn != want:
         fails.append(f"user {USER_REGISTRY[0]} marketplace names: +{sorted(nn - want)} -{sorted(want - nn)} "
                      f"(want the baseline{' plus ' + mkt if want != nb else ''})")
-    bo = Counter(tuple(r[:3]) for r in base["plugin_rows"] if not r[3])
-    no = Counter(tuple(r[:3]) for r in now["plugin_rows"] if not r[3])
-    fails += [f"plugin row MISSING or CHANGED: {r[0]} ({r[1]} scope)" for r in sorted(bo - no)]
-    fails += [f"plugin row ADDED or CHANGED: {r[0]} ({r[1]} scope)" for r in sorted(no - bo)]
+    groups = [{}, {}]
+    for g, snap in zip(groups, (base, now)):
+        for r in snap["plugin_rows"]:
+            if not r[3]:
+                g.setdefault((r[0], r[1]), []).append(r)
+    for rid, scope in sorted(set(groups[0]) | set(groups[1])):
+        b, n = groups[0].get((rid, scope), []), groups[1].get((rid, scope), [])
+        bo, no = Counter(r[2] for r in b), Counter(r[2] for r in n)
+        if bo == no:
+            continue
+        if len(b) == len(n) == 1 and auto_update_scope(rid, scope):
+            ok, changed = auto_update_only(b[0][4] if len(b[0]) > 4 else None, n[0][4] if len(n[0]) > 4 else None)
+            if ok:
+                notes.append(f"plugin row auto-update (info, a Claude Code update, not this run): {rid} ({scope} "
+                             f"scope) changed {changed} only; scope and installedAt unchanged")
+                continue
+        if b and not n and excusable_missing(rid, scope) and rid in allow_missing:
+            notes.append(f"plugin row MISSING, excused by the operator ({allow_missing[rid]}): {rid} ({scope} scope)")
+            continue
+        fails += [f"plugin row MISSING or CHANGED: {rid} ({scope} scope)"] * sum((bo - no).values())
+        fails += [f"plugin row ADDED or CHANGED: {rid} ({scope} scope)"] * sum((no - bo).values())
     mine = [r for r in now["plugin_rows"] if r[3]]
     if phase == "cleanup" and mine:
         fails.append(f"this run's install row(s) still registered: {[f'{r[0]} ({r[1]})' for r in mine]}")
@@ -988,10 +1239,28 @@ def hash_diff(a: dict, b: dict) -> tuple[list, list, list]:
 
 def transcript_source(run: Run, agent: str) -> Path | None:
     """The agent's live Claude transcript. smv reads it in place and never copies it into evidence: it holds
-    tool_result bodies and whatever the session loaded (user settings, CLAUDE.md, system reminders)."""
+    tool_result bodies and whatever the session loaded (user settings, CLAUDE.md, system reminders). Every path seen
+    is remembered per agent in run.json (`transcripts`, home-relative), so a later check can span a `/clear` or a
+    resume, which start a new transcript file (WO-0054)."""
     p = ((((run.agent_json(agent).get("status") or {}).get("sessionRef") or {}).get("claude") or {})
          .get("transcriptPath"))
-    return Path(p) if p and Path(p).is_file() else None
+    if not (p and Path(p).is_file()):
+        return None
+    rel = home_rel(p)
+    if rel not in (run.data.get("transcripts") or {}).get(agent, []):
+        run.update(lambda d: None if rel in d.setdefault("transcripts", {}).setdefault(agent, [])
+                   else d["transcripts"][agent].append(rel))
+    return Path(p)
+
+
+def transcripts_of(run: Run, agent: str) -> list[Path]:
+    """Every transcript of the agent that smv has seen (oldest first, the live one last), existing files only.
+    A session change smv never observed between two reads cannot be attributed to the agent (SKILL.md, Known gaps):
+    `send` reads the path before it types, so a `/clear` or resume typed through smv is always covered."""
+    live = transcript_source(run, agent)
+    seen = [Path(os.path.expanduser(x)) for x in (run.data.get("transcripts") or {}).get(agent, [])]
+    out = [x for x in seen if x.is_file() and x != live]
+    return out + ([live] if live else [])
 
 
 def home_rel(p: Path | str) -> str:
@@ -1051,8 +1320,13 @@ def redact_screen(run: Run, text: str, kind: str = "auto", pattern: re.Pattern |
     lines (numbered as on screen). Redaction runs on the whole screen first, joined across lines too, so a token
     the TUI wrapped is caught; a dropped kept line becomes a placeholder."""
     lines = lines_of(text)
-    drops = drop_map(lines, redaction_patterns(run.repo))
-    kept = keep_lines(text, kind, pattern)
+    pats = redaction_patterns(run.repo)
+    drops = drop_map(lines, pats)
+    shown = workspace_lines(run, lines, pats)
+    for i in shown:
+        drops.pop(i, None)
+    lines = [shown.get(i, line) for i, line in enumerate(lines)]
+    kept = [(i, lines[i]) for i, _ in keep_lines(text, kind, pattern)]
     dropped = Counter(drops[i].split(" ")[0] for i, _ in kept if i in drops)
     head = (f"# screen sha256 {hashlib.sha256(text.encode()).hexdigest()}  lines {len(lines)}  state "
             f"{screen_state(text)}\n# kept {len(kept)} line(s) ({kind}): only what the check needs; the full "
@@ -1060,6 +1334,24 @@ def redact_screen(run: Run, text: str, kind: str = "auto", pattern: re.Pattern |
     body = "".join(f"{i + 1:4d}| " + (f"[smv: line dropped by redaction: {drops[i]}]" if i in drops else line)
                    + "\n" for i, line in kept)
     return head + body, dropped
+
+def workspace_lines(run: Run, lines: list[str], pats: dict) -> dict[int, str]:
+    """WO-0054, a narrow redaction exception: the folder-trust prompt's `Accessing workspace:` path, kept so the
+    evidence shows which directory a trust answer covered. Only when its realpath lies inside this run's directory,
+    written home-relative ('~/...') as one line (the continuation lines of a wrapped path say so), and only when that
+    rewritten path matches no drop rule at all; otherwise the usual drops apply."""
+    span = trust_path_span(lines)
+    if not span or not span[1].startswith("/"):
+        return {}
+    idx, path = span
+    if not within(Path(os.path.realpath(path)), run.root):
+        return {}
+    shown = home_rel(path)
+    if any(rx.search(shown) for rx in pats.values()):
+        return {}
+    return {i: (f" {shown}" if n == 0 else " [smv: continuation of the workspace path above]")
+            for n, i in enumerate(idx)}
+
 
 SCAFFOLD_RE = re.compile(r"""([^\s"'`]*skills/init/scaffold\.py)""")
 TARGET_RE = re.compile(r"""--target(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))""")
@@ -1137,18 +1429,25 @@ def proof_text(r: dict) -> str:
     return f"{r['ts']} {r['kind']}: {r['text']}{extra}"
 
 
-def record_transcript(run: Run, agent: str, check: str, matches: list[str] = ()) -> tuple[list[str], int]:
+def record_transcript(run: Run, agent: str, check: str, matches: list[str] = (),
+                      sources: list[Path] | None = None) -> tuple[list[str], int]:
     """Transcript evidence of one check: <agent>.meta.json keeps the path (home-relative), sha256 and size of
-    every read, and <agent>.extract.txt the redacted proof lines plus every check's redacted match lines.
-    Returns (this check's match lines that survived redaction, how many it dropped)."""
+    every read (one per transcript a multi-transcript check read), and <agent>.extract.txt the redacted proof lines
+    plus every check's redacted match lines. Returns (this check's match lines that survived redaction, how many it
+    dropped)."""
     tdir = run.ev / "transcripts"
     meta_p, ext_p = tdir / f"{agent}.meta.json", tdir / f"{agent}.extract.txt"
     meta = jload(meta_p.read_text(), {}) if meta_p.is_file() else {}
     src = transcript_source(run, agent)
+    for other in [x for x in (sources or []) if x != src]:
+        raw = other.read_bytes()
+        meta.setdefault("reads", []).append({"at": now_iso(), "check": check, "path": home_rel(other),
+                                             "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw),
+                                             "earlier_transcript": True})
     obs = {"at": now_iso(), "check": check}
     if src:
         raw = src.read_bytes()
-        obs.update(sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
+        obs.update(path=home_rel(src), sha256=hashlib.sha256(raw).hexdigest(), size=len(raw))
         meta["path"] = home_rel(src)
     else:
         obs["missing"] = True
@@ -1407,8 +1706,9 @@ def isolation_checks(run: Run, label: str, phase: str) -> list[tuple[str, bool, 
         return [("isolation", False, "isolation not checked: no baseline snapshot (launch stopped before it)")]
     base, now = json.loads(base_p.read_text()), write_snapshot(run, label)
     rec = run.data.get("marketplace") or {}
+    allow, allow_info = operator_allow_missing()
     fails, notes = compare(base, now, phase, (run.mkt_name, run.plugin_id),
-                           bool(rec.get("mode") == "scratch-export" and rec.get("declared")))
+                           bool(rec.get("mode") == "scratch-export" and rec.get("declared")), allow)
     out = guard_checks(base.get("guard_source"), now.get("guard_source"), f"{phase} vs baseline")
     if rec.get("mode") == "scratch-export":  # the source mkt-project recorded right before its add
         out += guard_checks(rec.get("guard"), now.get("guard_source"), f"{phase} vs mkt-project")
@@ -1416,7 +1716,7 @@ def isolation_checks(run: Run, label: str, phase: str) -> list[tuple[str, bool, 
              "unchanged" if not fails else f"{len(fails)} difference(s), listed below")]
     out += [("isolation", False, f) for f in fails]
     out += [("isolation (info)", True, n) for n in notes]
-    return out
+    return out + allow_info
 
 
 def cmd_wait(a) -> int:
@@ -1445,6 +1745,21 @@ def box_check(run: Run, agent: str, pane: str, typed: str) -> tuple[str | None, 
     return None, text
 
 
+def render_wait(run: Run, agent: str, pane: str, typed: str, bound: float) -> tuple[str | None, str, int]:
+    """WO-0054: after typing, poll the capture until the box holds exactly the typed text, at most `bound` seconds
+    (the TUI can take seconds to render a slash command). A stop screen or an approval / input request ends the poll
+    at once. Returns (why no Enter may be pressed, or None; the last screen; captures taken). Never retypes."""
+    deadline, polls = time.time() + bound, 0
+    while True:
+        time.sleep(0.5)
+        why, screen = box_check(run, agent, pane, typed)
+        polls += 1
+        st = screen_state(screen)
+        if why is None or st in STOP_CODES or why.startswith("projmux status approval") \
+                or why.startswith("projmux status input") or time.time() >= deadline:
+            return why, screen, polls
+
+
 def cmd_send(a) -> int:
     """Type one line and press Enter, verifying the screen before every Enter. A second Enter is pressed only
     when the first left the exact line in the box, never on a /plugin line, and only after the same check."""
@@ -1452,6 +1767,11 @@ def cmd_send(a) -> int:
     agent = run.resolve_agent(a.agent)
     if any(c in a.text for c in "\n\r") or a.text.startswith("-") or a.text.endswith(";") or not a.text.strip():
         die("--text must be one non-empty line that neither starts with '-' nor ends with ';' (tmux separator)")
+    stand_in = a.operator_stand_in
+    if stand_in is not None and not stand_in.strip():
+        die("--operator-stand-in needs the reason smv types this line for the operator", 2)
+    if not 0 < a.render_wait <= 120:
+        die("--render-wait must be between 0 and 120 seconds", 2)
     pane = run.pane(agent, wait=30)
     text = run.capture(pane)
     st, s = screen_state(text), agent_status(agent)
@@ -1466,6 +1786,7 @@ def cmd_send(a) -> int:
               f"capture: {run.save_pane('send-refused', text)}")
         return 3
     record_answer(run, agent, text)  # a ready, empty box after an open stop: the stop went away
+    transcript_source(run, agent)  # remember the transcript in use now: a /clear or resume typed here starts a new one
     before = run.save_pane(f"before-{a.text[:30]}", text, "state")
     pre = {"pre_sha": screen_digest(text), "pre_lines": line_digests(run, text)}
     sent_at = now_iso()
@@ -1477,12 +1798,12 @@ def cmd_send(a) -> int:
               f"input box: ask the operator to clear it, then send again. capture: {path}")
         return 3
 
-    log_key(run, agent, pane, f"TYPE {a.text}")
+    log_key(run, agent, pane, f"TYPE {a.text}" + (" (operator stand-in)" if stand_in else ""))
     run.keys(pane, a.text, literal=True)
-    time.sleep(0.8)
-    why, screen = box_check(run, agent, pane, a.text)
+    why, screen, polls = render_wait(run, agent, pane, a.text, a.render_wait)
     if why:
-        return not_sent(why, screen, 0)
+        return not_sent(f"{why} (after {polls} capture(s) in {a.render_wait:g} s; the TUI may still be rendering, "
+                        "smv never retypes it)", screen, 0)
     log_key(run, agent, pane, "KEY Enter")
     run.keys(pane, "Enter")
     time.sleep(2.0)
@@ -1499,7 +1820,13 @@ def cmd_send(a) -> int:
         run.keys(pane, "Enter")
     rec = {"at": sent_at, "pre": s, "capture": str(before), "text": a.text, "second_enter": second, **pre}
     run.update(lambda d: (d["sends"].__setitem__(agent, rec), d.__setitem__("last_send", sent_at)))
-    print(f"SENT uid:{agent} tmux={pane} at={sent_at}{' (second Enter)' if second else ''}")
+    if stand_in is not None:  # WO-0054: smv typed an operator_only line in the operator's place; say so everywhere
+        entry = {"at": sent_at, "agent": agent, "text": a.text, "reason": stand_in.strip(), "capture": str(before)}
+        run.update(lambda d: d.setdefault("stand_ins", []).append(entry))
+        run.note(f"operator stand-in: smv typed {a.text!r} into uid:{agent} in the operator's place "
+                 f"({stand_in.strip()}); report it as a stand-in, not as the operator's own action")
+    print(f"SENT uid:{agent} tmux={pane} at={sent_at}{' (second Enter)' if second else ''}"
+          f"{' (operator stand-in)' if stand_in is not None else ''}")
     return 0
 
 
@@ -1526,12 +1853,14 @@ def cmd_status(a) -> int:
           f"exit_status={rep['exit_status']} screen={screen_state(text) if path else 'not capturable'}")
     if path:
         print(f"capture: {path}")
+    if path and screen_state(text) == "usage-limit":  # WO-0054: a usage-limited pane is reported as the stop it is
+        return stop_message(run, agent, "usage-limit", text)
     return 0
 
 
 READ_ONLY = {"ls", "cat", "head", "tail", "wc", "grep", "cmp", "diff", "test", "stat", "file", "which",
              "sha256sum", "find", "git"}
-GIT_READ_ONLY = {"status", "check-ignore", "diff", "log", "show", "ls-files", "rev-parse"}
+GIT_READ_ONLY = {"status", "check-ignore", "diff", "log", "show", "ls-files", "ls-tree", "rev-parse"}
 FIND_ACTIONS = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
 
 
@@ -1641,14 +1970,23 @@ def cmd_hash_diff(a) -> int:
                                                                      "refused": refused}))
         print(body + "hash-diff: usage error, nothing excused", file=sys.stderr)
         return 2
-    added, missing, changed = hash_diff(read_hashes(run, a.before), read_hashes(run, a.after))
+    hb, ha = read_hashes(run, a.before), read_hashes(run, a.after)
+    added, missing, changed = hash_diff(hb, ha)
     rows = [f"{tag} {r}" for tag, got in (("ADDED", added), ("MISSING", missing), ("CHANGED", changed)) for r in got]
     allowed = {allow_key(x) for x in a.allow}
-    out = [f"{r}   (allowed)" if r in allowed else r for r in rows]
-    unmet = sorted(allowed - set(rows))
+    hook = {f"CHANGED {x}" for x in HOOK_FILES} if a.hook_events else set()
+    hook_checks = hook_state_checks(run, hb, ha, a) if a.hook_events is not None else []
+    out = [f"{r}   (allowed)" if r in allowed else f"{r}   (the operator-event hook)" if r in hook else r
+           for r in rows]
+    unmet = sorted((allowed | hook) - set(rows))
     out += [f"UNMET {x}   (allowed change did not happen)" for x in unmet]
-    bad = [r for r in rows if r not in allowed]
-    verdict = "DIFFERENT" if bad or unmet else ("IDENTICAL" if not rows else "ONLY ALLOWED CHANGES")
+    out += [f"{'PASS' if ok else 'FAIL'}  hook writes: {name}: {detail}" for name, ok, detail in hook_checks]
+    bad = [r for r in rows if r not in allowed and r not in hook]
+    verdict = ("DIFFERENT" if bad or unmet or not all(ok for _, ok, _ in hook_checks) else
+               "IDENTICAL" if not rows else
+               "ONLY ALLOWED CHANGES" if not hook & set(rows) else
+               f"ONLY HOOK WRITES (+{a.hook_events} operator event(s))" if not allowed & set(rows) else
+               f"ONLY ALLOWED CHANGES AND HOOK WRITES (+{a.hook_events} operator event(s))")
     rc = 0 if verdict != "DIFFERENT" else 1
     text = "".join(f"{x}\n" for x in out) + f"hash-diff {a.before} -> {a.after}: {verdict}\n"
     step.write_text(head + text + f"# exit: {rc}\n")
@@ -1656,6 +1994,47 @@ def cmd_hash_diff(a) -> int:
         run.update(lambda d: d.setdefault("allowances", []).append({**record, "verdict": verdict}))
     print(text, end="")
     return rc
+
+
+def hook_state_checks(run: Run, hb: dict, ha: dict, a) -> list[tuple[str, bool, str]]:
+    """WO-0054: the IDENTICAL oracles on a mesh project. The operator-event hook records every typed prompt, so a
+    journey that must write nothing still changes .mesh/events.jsonl and .mesh/state.json. Those two changes are
+    allowed only with state-check extracts taken at both hash lists showing exactly +N operator events (appended,
+    the earlier ones unchanged), seq and the operator hashes moved by N, and no other document change: items,
+    refusals, other event types and every other state.json key (one keyed digest) equal."""
+    if not (a.state_before and a.state_after):
+        die("--hook-events needs --state-before L and --state-after L (state-check labels taken with the hash lists)")
+    sdir, n = run.ev / "state", a.hook_events
+    ext = []
+    for label in (a.state_before, a.state_after):
+        f = sdir / f"{slug(label)}.json"
+        if not f.is_file():
+            die(f"no state-check {label} (run: smv state-check --label {label})")
+        ext.append(json.loads(f.read_text()))
+    eb, ea = ext
+    db, da = eb.get("doc") or {}, ea.get("doc") or {}
+
+    def same_files(e: dict, hashes: dict) -> bool:
+        return all((e["files"].get(rel[len(".mesh/"):]) or {}).get("sha256") == hashes.get(rel) for rel in HOOK_FILES)
+
+    def other(e: dict) -> dict:
+        return {k: v for k, v in e["events"].items() if k != "operator"}
+    ob, oa = eb["operator_events"], ea["operator_events"]
+    seq_b, seq_a = db.get("seq"), da.get("seq")
+    seq_ok = isinstance(seq_b, int) and seq_a == seq_b + n and (n == 0 or da.get("last_operator_seq") == seq_a)
+    hashes = (da.get("operator_event_sha256_count") or 0) - (db.get("operator_event_sha256_count") or 0)
+    rest_ok = bool(db.get("rest_digest")) and db.get("rest_digest") == da.get("rest_digest")
+    return [("the state extracts describe the two hash lists (state.json and events.jsonl sha256)",
+             same_files(eb, hb) and same_files(ea, ha), f"{a.state_before} / {a.state_after}"),
+            (f"operator events +{n}, appended (the earlier ones unchanged)",
+             len(oa) - len(ob) == n and oa[:len(ob)] == ob, f"+{len(oa) - len(ob)}"),
+            (f"state.json seq and last_operator_seq moved by {n}", seq_ok,
+             f"seq {seq_b} -> {seq_a}, last_operator_seq {da.get('last_operator_seq')}"),
+            (f"operator hashes +{n}", hashes == n, f"+{hashes} operator_event_sha256"),
+            ("no other state.json change (items and every key the hook never writes)",
+             rest_ok and eb["items"] == ea["items"], "keyed digest of state.json minus " + ", ".join(HOOK_DOC_KEYS)),
+            ("no other event type and no refusal added", other(eb) == other(ea) and eb["refusals"] == ea["refusals"],
+             f"{other(eb)} -> {other(ea)}; refusals {len(eb['refusals'])} -> {len(ea['refusals'])}")]
 
 
 def cmd_tgrep(a) -> int:
@@ -2624,6 +3003,10 @@ RESULT_KEYS = ("ok", "error.code", "error.reason", "row", "item_id", "from", "to
 INPUT_KEYS = ("item_id", "verb", "apply", "plan_id", "stack", "metrics", "role", "phase", "dry_run", "propose", "only",
               "event_id", "command", "args.attempt_id", "args.commit", "args.cls")
 MESH_FILES = ("state.json", "config.toml", ".gitignore", "events.jsonl", "refusals.jsonl", "bin/mesh")
+# the state.json keys the UserPromptSubmit hook writes when it records an operator event (mesh/store.py
+# record_operator_event); a re-pin (pm_repin) or a cited event (transcript_entries) is NOT a hook-only write
+HOOK_DOC_KEYS = ("seq", "last_operator_seq", "operator_event_sha256", "event_proofs")
+HOOK_FILES = (".mesh/events.jsonl", ".mesh/state.json")
 SHAPE_ARGV = (("projmux", "get", "agents"), ("projmux", "get", "panes"), ("projmux", "get", "projects"),
               ("projmux", "describe", "agent"), ("projmux", "describe", "pane"),
               ("claude", "plugin", "marketplace", "list"), ("claude", "plugin", "list"))
@@ -2669,7 +3052,10 @@ def mesh_extract(run: Run) -> dict:
            "refusals": []}
     if isinstance(doc, dict):
         out["doc"] = {k: doc.get(k) for k in ("schema_version", "seq", "next_id", "last_operator_seq")}
-        out["doc"].update({f"{k}_count": len(doc.get(k) or {}) for k in ("items", "legacy", "event_uses", "proposals")})
+        out["doc"].update({f"{k}_count": len(doc.get(k) or {}) for k in ("items", "legacy", "event_uses", "proposals",
+                                                                          "operator_event_sha256", "event_proofs")})
+        # WO-0054: everything the operator-event hook never writes, as one keyed digest (no value is kept)
+        out["doc"]["rest_digest"] = kd(digest_key(run), {k: v for k, v in doc.items() if k not in HOOK_DOC_KEYS})
         for iid, it in sorted((doc.get("items") or {}).items()):
             c = it.get("contract") or {}
             out["items"][iid] = {
@@ -2801,12 +3187,16 @@ def flat_pick(obj, keys: tuple[str, ...]) -> dict:
     return {k: scalar(v) for k in keys if (v := dig(obj, k)) is not None}
 
 
-def mcp_calls(path: Path, since: dt.datetime | None) -> list[dict]:
-    """Every supervisor-mesh MCP tool call in a transcript with its result, correlated by tool_use_id: the prefix
-    and tool name, the whitelisted inputs, and the whitelisted fields of the result's JSON (plus the last attempt's
-    id and commit and its evidence runs, from the returned item). No other part of a result is kept."""
+def mcp_calls(paths: Path | list[Path], since: dt.datetime | None, keep: tuple[str, ...] = ()) -> list[dict]:
+    """Every supervisor-mesh MCP tool call in the agent's transcripts (oldest first: a `/clear` starts a new file)
+    with its result, correlated by tool_use_id: the prefix and tool name, the whitelisted inputs, and the whitelisted
+    fields of the result's JSON (plus the last attempt's id and commit and its evidence runs, from the returned
+    item). No other part of a result is kept, except for the tools in `keep`, whose parsed result stays in memory
+    (`data`) for an extractor that whitelists it again."""
     calls, by_id = [], {}
-    for raw in path.read_text(errors="replace").splitlines():
+    lines = [x for p in ([paths] if isinstance(paths, Path) else paths) for x in p.read_text(errors="replace")
+             .splitlines()]
+    for raw in lines:
         rec = jload(raw)
         if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
             continue
@@ -2837,6 +3227,8 @@ def mcp_calls(path: Path, since: dt.datetime | None) -> list[dict]:
                                                    for r in runs if isinstance(r, dict))
                 call["result"] = {"is_error": bool(c.get("is_error")) or (data or {}).get("ok") is False,
                                   "parsed": data is not None, "fields": res}
+                if call["tool"] in keep:
+                    call["data"] = data
     return calls
 
 
@@ -2881,14 +3273,15 @@ def call_line(c: dict) -> str:
 def cmd_mcp_calls(a) -> int:
     run = Run.load(a.run)
     agent = run.resolve_agent(a.agent)
-    path = transcript_source(run, agent)
-    if not path:
+    paths = transcripts_of(run, agent)
+    if not paths:
         print(f"mcp-calls uid:{agent}: no transcript found")
         return 1
-    calls = mcp_calls(path, since_mark(run, a.since_last_send))
+    calls = mcp_calls(paths, since_mark(run, a.since_last_send))
     lines = [call_line(c) for c in calls]
     prefixes = sorted({c["prefix"] for c in calls})
-    checks = [("supervisor-mesh MCP tool calls in the transcript", bool(calls), f"{len(calls)} call(s)"),
+    checks = [("supervisor-mesh MCP tool calls in the agent's transcripts", bool(calls),
+               f"{len(calls)} call(s) in {len(paths)} transcript(s)"),
               ("one tool-name prefix for every call (as Claude shows it)", len(prefixes) == 1, str(prefixes))]
     if a.prefix:
         checks.append((f"prefix == {a.prefix}", prefixes == [a.prefix], str(prefixes)))
@@ -2907,14 +3300,14 @@ def cmd_mcp_calls(a) -> int:
         checks.append((f"{tool}: a result with {key}={want or '*'}", bool(got),
                        f"seen {[c['result']['fields'].get(key) for c in calls if c['tool'] == tool and c['result']]}"))
     if a.mesh_init:
-        checks += mesh_init_checks(mcp_calls(path, None) if a.since_last_send else calls, calls, a.mesh_init)
+        checks += mesh_init_checks(mcp_calls(paths, None) if a.since_last_send else calls, calls, a.mesh_init)
     if a.all_tools:
         names = tool_names(run.mkt_src if run.mkt_src.is_dir() else run.repo)
         seen = {c["tool"] for c in calls if c["result"] is not None}
         missing = [t for t in names if t not in seen]
         checks.append((f"every tool the export registers answered at least once ({len(names)})", bool(names)
                        and not missing, f"missing {missing}" if missing else ", ".join(names)))
-    kept, dropped = record_transcript(run, agent, "mcp-calls", lines)
+    kept, dropped = record_transcript(run, agent, "mcp-calls", lines, paths)
     text = "".join(f"{x}\n" for x in kept) + f"# lines dropped by redaction: {dropped}\n"
     (run.ev / "steps" / f"{run.next_id('mcp-calls-extract')}.txt").write_text(text)
     print(text, end="")
@@ -3116,6 +3509,316 @@ def cmd_msg_probe(a) -> int:
     return print_checks("msg-probe", checks, run)
 
 
+# ---------------------------------------------------------------- WO-0054 helpers
+
+TOML_KEY_RE = re.compile(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+
+
+def flat_toml(obj, path: str = "") -> dict[str, object]:
+    out = {}
+    for k, v in (obj or {}).items():
+        p = f"{path}.{k}" if path else k
+        out.update(flat_toml(v, p) if isinstance(v, dict) else {p: v})
+    return out
+
+
+def toml_edit(text: str, key: str, literal: str) -> str | None:
+    """The config text with one dotted key set to a TOML literal, or None when the key's place is not a plain
+    `[table]` header followed by single-line `key = value` lines (an inline table, dotted keys, an array of tables,
+    a multi-line value): those are edited by hand."""
+    *tables, leaf = key.split(".")
+    lines = text.splitlines()
+    header_re = re.compile(r"^\s*\[\s*" + r"\s*\.\s*".join(map(re.escape, tables)) + r"\s*\]\s*(?:#.*)?$")
+    any_header = re.compile(r"^\s*\[")
+    if tables:
+        start = next((i for i, x in enumerate(lines) if header_re.match(x)), None)
+        if start is None:
+            sep = "" if text.endswith("\n") or not text else "\n"
+            return f"{text}{sep}\n[{'.'.join(tables)}]\n{leaf} = {literal}\n"
+        start += 1
+    else:
+        start = 0
+    end = next((i for i in range(start, len(lines)) if any_header.match(lines[i])), len(lines))
+    key_re = re.compile(r"^\s*" + re.escape(leaf) + r"\s*=")
+    hit = next((i for i in range(start, end) if key_re.match(lines[i])), None)
+    if hit is None:
+        lines.insert(start, f"{leaf} = {literal}")
+    else:
+        try:
+            import tomllib
+            tomllib.loads(lines[hit])
+        except ValueError:
+            return None  # a multi-line value
+        lines[hit] = f"{leaf} = {literal}"
+    return "\n".join(lines) + "\n"
+
+
+def cmd_config_set(a) -> int:
+    """WO-0054: set ONE dotted key in a TOML file of the scratch project (default .mesh/config.toml), the operator's
+    hand edit, never anywhere else. Records the sha256 before and after and the one-key diff, and parses the result
+    back with tomllib: any other key that changed, or a value that did not land, restores the file and fails."""
+    run = Run.load(a.run)
+    try:
+        import tomllib
+    except ImportError:
+        die("config-set needs python >= 3.11 (tomllib)", 2)
+    why = allow_refusal(run, f"CHANGED {a.file}")
+    target = run.proj / a.file
+    if why or not target.is_file() or target.is_symlink():
+        die(f"config-set --file {a.file!r} refused: {why or 'not a regular file in the scratch project'}", 2)
+    if not TOML_KEY_RE.fullmatch(a.key):
+        die(f"config-set --key {a.key!r}: want bare keys joined by '.'", 2)
+    try:
+        value = tomllib.loads(f"v = {a.value}")["v"]
+    except ValueError as exc:
+        die(f"config-set --value {a.value!r} is not one TOML value ({exc})", 2)
+    if isinstance(value, dict):
+        die("config-set sets a value, never a table", 2)
+    text = target.read_text()
+    try:
+        before = tomllib.loads(text)
+    except ValueError as exc:
+        die(f"{a.file} does not parse before the edit ({exc}); nothing changed", 2)
+    node = before
+    for part in a.key.split(".")[:-1]:
+        node = node.get(part, {}) if isinstance(node, dict) else None
+        if not isinstance(node, dict):
+            die(f"config-set: {a.key} is not under a plain table (an array of tables or a value): edit it by hand", 2)
+    have = node.get(a.key.split(".")[-1])
+    if isinstance(have, dict) or (isinstance(have, list) and any(isinstance(x, dict) for x in have)):
+        die(f"config-set: {a.key} is a table or an array of tables ([[...]]): edit it by hand", 2)
+    new = toml_edit(text, a.key, a.value.strip())
+    if new is None:
+        die(f"config-set: {a.key} is written in a form config-set does not edit (multi-line value): edit by hand", 2)
+    sha_b = hashlib.sha256(text.encode()).hexdigest()
+    target.write_text(new)
+    sha_a = sha256_file(target)
+    fb = flat_toml(before)
+    try:
+        fa, parsed = flat_toml(tomllib.loads(new)), "parses with tomllib"
+    except ValueError as exc:
+        fa, parsed = None, f"does not parse: {exc}"
+    diff = [] if fa is None else sorted(k for k in set(fb) | set(fa) if fb.get(k, KeyError) != fa.get(k, KeyError))
+    ok = fa is not None and diff == [a.key] and fa.get(a.key) == value
+    if not ok:
+        target.write_text(text)  # restore: the edit did not do exactly one thing
+    line = (f"{'ADDED' if a.key not in fb else 'CHANGED'} {a.key}: "
+            + ("" if a.key not in fb else f"{json.dumps(fb[a.key])} -> ") + json.dumps(value))
+    body = (f"$ smv config-set --file {a.file} --key {a.key} --value {a.value}\n"
+            f"sha256 before {sha_b}\nsha256 after {sha_a if ok else sha_b}{'' if ok else ' (restored)'}\n"
+            f"{line}\nparsed back: {parsed}; changed key paths {diff}\nconfig-set: {'PASS' if ok else 'FAIL'}\n"
+            f"# exit: {0 if ok else 1}\n")
+    (run.ev / "steps" / f"{run.next_id('config-set')}.txt").write_text(body)
+    rec = {"at": now_iso(), "file": a.file, "key": a.key, "sha256_before": sha_b,
+           "sha256_after": sha_a if ok else sha_b, "ok": ok}
+    run.update(lambda d: d.setdefault("config_edits", []).append(rec))
+    run.note(f"config-set: {a.file} {line} ({sha_b[:12]} -> {(sha_a if ok else sha_b)[:12]}), the operator's hand "
+             "edit made by smv")
+    print(body, end="")
+    return 0 if ok else 1
+
+
+STATUS_KEYS = ("initialized", "identity", "roles", "leads", "pm", "pm_session", "onboarding", "next", "handoff",
+               "projmux", "worktrees")  # worktrees: WO-0063 (root, outside, root_outside, main_outside)
+PATH_PART_RE = re.compile(r"([^.\[\]]+)|\[(\d+)\]")
+
+
+def uid_names(run: Run) -> dict[str, str]:
+    """Agent uid -> a name for evidence: the PM is 'pm', a recorded agent its projmux name, any other agent of the
+    run's project 'foreign:<name>'."""
+    run.record_agents()
+    names = {run.data["pm"]: "pm"} if run.data.get("pm") else {}
+    for item in run.project_agents():
+        uid, name = item["metadata"]["uid"], item["metadata"].get("name") or "?"
+        names.setdefault(uid, name if uid in run.data["created"]["agents"] else f"foreign:{name}")
+    return names
+
+
+def mapped(run: Run, obj, names: dict[str, str], unmapped: list):
+    """A copy with every agent uid replaced by its name (<UNMAPPED> when unknown) and every string a drop rule
+    matches replaced by a placeholder."""
+    if isinstance(obj, dict):
+        return {k: mapped(run, v, names, unmapped) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [mapped(run, v, names, unmapped) for v in obj]
+    if not isinstance(obj, str):
+        return obj
+
+    def sub(m):
+        if m.group(0) in names:
+            return names[m.group(0)]
+        unmapped.append(1)
+        return "<UNMAPPED>"
+    text = AGENT_RE.sub(sub, UUID_RE.sub(SESSION_PLACEHOLDER, obj))
+    home = str(Path.home())
+    text = re.sub(re.escape(home) + r"(?=/|$)", "~", text)[:300]  # a path (worktrees.root) is kept home-relative
+    rule = next((n for n, rx in redaction_patterns(run.repo).items() if rx.search(text)), None)
+    return f"[smv: dropped by redaction: {rule}]" if rule else text
+
+
+def status_view(data: dict) -> dict:
+    """The whitelisted part of one mesh_status result: the WO-0044/45 keys, `next` entries as id / text /
+    operator_only / command, leads as role / present / uids, items as counts per phase (never an item's text)."""
+    view = {k: data.get(k) for k in STATUS_KEYS if k in data}
+    if isinstance(view.get("next"), list):
+        view["next"] = [{k: e.get(k) for k in ("id", "text", "operator_only", "command")} for e in view["next"]
+                        if isinstance(e, dict)]
+    if isinstance(view.get("leads"), list):
+        view["leads"] = [{k: e.get(k) for k in ("role", "present", "uids")} for e in view["leads"]
+                         if isinstance(e, dict)]
+    if isinstance(data.get("items"), dict):
+        view["items"] = {ph: len(ids) if isinstance(ids, list) else None for ph, ids in data["items"].items()}
+    if isinstance(data.get("metrics"), dict):
+        view["metrics"] = {k: v for k, v in data["metrics"].items() if isinstance(v, (int, float, bool))}
+    return view
+
+
+def view_path(obj, path: str):
+    for name, index in PATH_PART_RE.findall(path):
+        if name:
+            obj = obj.get(name) if isinstance(obj, dict) else None
+        else:
+            obj = obj[int(index)] if isinstance(obj, list) and int(index) < len(obj) else None
+    return obj
+
+
+def cmd_mesh_status(a) -> int:
+    """WO-0054: the mesh_status keys (onboarding, next, pm_session, handoff, pm, leads[].uids, roles) and
+    mesh_metrics' pm_context_resets from the agent's transcripts, agent uids mapped to names. Writes
+    state/ms-<label>.json (every mesh_status call since, the last one, the last metrics) and checks each --expect
+    PATH=VALUE against the last mesh_status (`metrics.` paths: the last mesh_metrics, or mesh_status metrics)."""
+    run = Run.load(a.run)
+    agent = run.resolve_agent(a.agent)
+    paths = transcripts_of(run, agent)
+    calls = [c for c in mcp_calls(paths, since_mark(run, a.since_last_send), keep=("mesh_status", "mesh_metrics"))
+             if c["tool"] in ("mesh_status", "mesh_metrics") and c["result"] and isinstance(c.get("data"), dict)]
+    names, unmapped = uid_names(run), []
+    rows = []
+    for c in calls:
+        body = status_view(c["data"]) if c["tool"] == "mesh_status" else {
+            k: v for k, v in c["data"].items() if isinstance(v, (int, float, bool)) and k != "ok"}
+        rows.append({"ts": c["ts"], "tool": c["tool"], "is_error": c["result"]["is_error"],
+                     "view": mapped(run, body, names, unmapped)})
+    status = next((r["view"] for r in reversed(rows) if r["tool"] == "mesh_status" and not r["is_error"]), None)
+    metrics = next((r["view"] for r in reversed(rows) if r["tool"] == "mesh_metrics" and not r["is_error"]),
+                   (status or {}).get("metrics"))
+    sdir = run.ev / "state"
+    sdir.mkdir(exist_ok=True)
+    doc = {"label": a.label, "agent": names.get(agent, agent), "taken": now_iso(),
+           "since": run.data["last_send"] if a.since_last_send else None,
+           "transcripts": [home_rel(x) for x in paths], "calls": rows, "last": status, "metrics": metrics,
+           "unmapped": len(unmapped)}
+    (sdir / f"ms-{slug(a.label)}.json").write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    checks = [("a mesh_status result in the agent's transcripts", status is not None,
+               f"{sum(r['tool'] == 'mesh_status' for r in rows)} call(s) in {len(paths)} transcript(s)"),
+              ("every agent uid maps to an agent of this run's project", not unmapped,
+               f"{len(unmapped)} <UNMAPPED>" if unmapped else "0 unmapped")]
+    view = {**(status or {}), "metrics": metrics}
+    for spec in a.expect:
+        key, _, want = spec.partition("=")
+        got = view_path(view, key)
+        checks.append((f"{key} == {want}", scalar(got) == want, scalar(got)))
+    print(json.dumps({"last": status, "metrics": metrics}, indent=1, ensure_ascii=False))
+    return print_checks(f"mesh-status {a.label}", checks, run)
+
+
+def plan_names_only(out: str, want: str) -> str | None:
+    """Why a projmux delete plan names more than the one resource `want` (a pane uid), or None."""
+    if f"uid={want}" not in out:
+        return f"the plan does not name {want}"
+    if not re.search(r"would delete 1 pane\b", out) or "cascade" in out:
+        return "the plan deletes more than one pane"
+    extra = (set(re.findall(r"\bpane-[a-z0-9]{6,}\b", out)) - {want}) | set(AGENT_RE.findall(out))
+    return f"the plan names other resources {sorted(extra)}" if extra else None
+
+
+def cmd_pm_pane(a) -> int:
+    """WO-0054: a second PM pane under this run: projmux labels role=pm and smv-run=<run-id>, recorded in run.json
+    (created.agents and extra_pms) the moment projmux prints its uid, so cleanup deletes it with the run."""
+    run = Run.load(a.run)
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", a.name) or a.name == "pm":
+        die("--name must be a short lower-case name other than pm", 2)
+    argv = ["projmux", "create", "claude", "--host", "tmux", "--project", f"uid:{run.project}", "--cwd",
+            str(run.proj), "--name", a.name, "--label", f"smv-run={run.data['run_id']}", "--label", "role=pm", "-o",
+            "uid"]
+    code, out, err = run.cmd(f"create-{a.name}", argv, timeout=240)
+    uid = next(iter(AGENT_RE.findall(out)), None)
+    if uid:
+        entry = {"uid": uid, "name": a.name, "at": now_iso()}
+        run.update(lambda d: (d["created"]["agents"].append(uid), d.setdefault("extra_pms", []).append(entry)))
+        run.note(f"pm-pane: smv created a second PM pane {a.name} uid:{uid} (labels role=pm, smv-run); recorded "
+                 "for cleanup. Two Running role=pm agents make the mesh hook refuse (pm_ambiguous).")
+    if code != 0 or not uid:
+        print(f"FAIL: projmux create claude exited {code}; step file: {run.last_step}")
+        return 1
+    print(f"PM2 agent=uid:{uid} name={a.name}")
+    run.pane(uid, wait=90)
+    return wait_loop(run, uid, timeout=a.timeout, ready=True, settle=3)
+
+
+def cmd_delete_pane(a) -> int:
+    """WO-0054: delete a recorded agent's pane (the agent goes Offline, its conversation is kept): the dry-run plan
+    must name exactly that pane and nothing else, then --yes."""
+    run = Run.load(a.run)
+    agent = run.resolve_agent(a.agent)
+    pane_uid = (run.agent_json(agent).get("status") or {}).get("paneRef")
+    if not pane_uid:
+        die(f"uid:{agent} has no pane", 2)
+    code, out, err = run.cmd("delete-pane-plan", ["projmux", "delete", "pane", f"uid:{pane_uid}", "-p",
+                                                  f"uid:{run.project}", "--dry-run"])
+    why = f"the plan exited {code}" if code else plan_names_only(out + err, pane_uid)
+    if why:
+        run.note(f"delete-pane uid:{agent}: refused ({why}); nothing deleted")
+        print(f"STOP (4): {why}; nothing deleted. Ask the operator.")
+        return 4
+    code, _, _ = run.cmd("delete-pane", ["projmux", "delete", "pane", f"uid:{pane_uid}", "-p", f"uid:{run.project}",
+                                         "--yes"])
+    phase = (run.agent_json(agent).get("status") or {}).get("phase")
+    run.update(lambda d: d.setdefault("pane_deletes", []).append({"at": now_iso(), "agent": agent,
+                                                                  "pane_uid": pane_uid, "exit": code, "phase": phase}))
+    checks = [("delete pane --yes exited 0", code == 0, f"pane uid:{pane_uid}"),
+              ("the agent is no longer Running (its conversation is kept)", phase != "Running", f"phase {phase}")]
+    return print_checks("delete-pane", checks, run)
+
+
+def cmd_resume(a) -> int:
+    """WO-0054: `projmux agent resume` of a recorded, not-Running agent, only after checking that no live agent
+    (any project) holds its Claude session. The session id is compared in memory and never written."""
+    run = Run.load(a.run)
+    agent = run.resolve_agent(a.agent)
+    st = run.agent_json(agent).get("status") or {}
+    sid = ((st.get("sessionRef") or {}).get("claude") or {}).get("sessionId")
+    if st.get("phase") == "Running":
+        print(f"REFUSED: uid:{agent} is Running; resume only an Offline or Failed agent (smv delete-pane first)")
+        return 1
+    if not sid:
+        print(f"REFUSED: uid:{agent} reports no Claude session to resume")
+        return 1
+    code, out, _ = sh(["projmux", "get", "agents", "-A", "-o", "json"])
+    data = jload(out) if code == 0 else None
+    if not isinstance(data, dict):
+        print(f"REFUSED: projmux get agents -A failed (exit {code}); cannot tell who holds the session")
+        return 1
+    holders = [i["metadata"]["uid"] for i in data.get("items", []) if i["metadata"]["uid"] != agent
+               and (i.get("status") or {}).get("phase") == "Running"
+               and (((i.get("status") or {}).get("sessionRef") or {}).get("claude") or {}).get("sessionId") == sid]
+    (run.ev / "steps" / f"{run.next_id('resume-session-holders')}.txt").write_text(
+        f"live agents (any project) holding the session of uid:{agent} (compared in memory): {len(holders)} "
+        f"{holders}\n# exit: {1 if holders else 0}\n")
+    if holders:
+        print(f"REFUSED: {len(holders)} live agent(s) hold that session {holders}; two agents on one session are "
+              "never made. Ask the operator.")
+        return 1
+    code, _, _ = run.cmd("agent-resume", ["projmux", "agent", "resume", f"uid:{agent}", "-p", f"uid:{run.project}"])
+    run.update(lambda d: d.setdefault("resumes", []).append({"at": now_iso(), "agent": agent, "exit": code}))
+    if code != 0:
+        print(f"FAIL: projmux agent resume exited {code}; step file: {run.last_step}")
+        return 1
+    run.note(f"resume: uid:{agent} resumed by smv after a 0-holder session check")
+    run.pane(agent, wait=90)
+    return wait_loop(run, agent, timeout=a.timeout, ready=True, settle=3)
+
+
 # ---------------------------------------------------------------- offline self-tests (tests/, stubs only)
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -3175,6 +3878,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--settle", type=int, default=0)
     p = add("send", cmd_send, "type one line into the pane and press Enter (refused unless ready)", agent=True)
     p.add_argument("--text", required=True)
+    p.add_argument("--render-wait", type=float, default=RENDER_WAIT_S,
+                   help=f"seconds the typed text may take to show in the box before Enter (default {RENDER_WAIT_S})")
+    p.add_argument("--operator-stand-in", metavar="REASON",
+                   help="smv types an operator_only line in the operator's place: recorded in sends.log, notes.md "
+                        "and run.json (stand_ins)")
     p = add("capture", cmd_capture, "save a capture-pane transcript", agent=True)
     p.add_argument("--label", required=True)
     add("status", cmd_status, "print projmux interaction status and screen state", agent=True)
@@ -3195,6 +3903,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="ADDED|MISSING|CHANGED and a relative scratch-project path (repeatable); anything else is "
                         "refused with exit 2")
     p.add_argument("--allow-file", help="a 'KIND PATH' per line list inside the skill dir (features/*.allow)")
+    p.add_argument("--hook-events", type=int, help="also allow the operator-event hook's writes of exactly N events "
+                   "(CHANGED .mesh/events.jsonl and .mesh/state.json; needs --state-before/--state-after)")
+    p.add_argument("--state-before", help="the state-check label taken with the first hash list")
+    p.add_argument("--state-after", help="the state-check label taken with the second hash list")
     p = add("tgrep", cmd_tgrep, "search an agent's Claude transcript in place (evidence: redacted extract)",
             agent=True)
     p.add_argument("--pattern", required=True)
@@ -3243,6 +3955,25 @@ def main(argv: list[str] | None = None) -> int:
     p = add("mesh-config", cmd_mesh_config, "the operator's hand edit: add one verify command to .mesh/config.toml")
     p.add_argument("--verify-file", required=True, help="relative path the verify command tests with test -f")
     p.add_argument("--timeout-s", type=int, default=60)
+    p = add("config-set", cmd_config_set, "the operator's hand edit: set one dotted key in a scratch TOML file")
+    p.add_argument("--key", required=True, help="dotted key, e.g. pane_command.render_wait_s")
+    p.add_argument("--value", required=True, help="one TOML value, e.g. 15, true, '\"text\"'")
+    p.add_argument("--file", default=".mesh/config.toml",
+                   help="relative scratch-project path (default .mesh/config.toml)")
+    p = add("mesh-status", cmd_mesh_status, "extract the mesh_status / mesh_metrics keys, agent uids mapped to names",
+            agent=True)
+    p.add_argument("--label", required=True)
+    p.add_argument("--since-last-send", action="store_true")
+    p.add_argument("--expect", action="append", default=[], metavar="PATH=VALUE",
+                   help="e.g. onboarding.stage=roles, next[0].operator_only=True, metrics.pm_context_resets=1")
+    p = add("pm-pane", cmd_pm_pane, "create a second PM pane (role=pm, smv-run) recorded for cleanup")
+    p.add_argument("--name", default="pm2")
+    p.add_argument("--timeout", type=int, default=300)
+    add("delete-pane", cmd_delete_pane, "delete a recorded agent's pane (it goes Offline), plan checked first",
+        agent=True)
+    p = add("resume", cmd_resume, "projmux agent resume of a recorded Offline agent, after a session-holder check",
+            agent=True)
+    p.add_argument("--timeout", type=int, default=300)
     p = add("mcp-check", cmd_mcp_check, "read the /mcp dialog on screen: supervisor-mesh connected (no key pressed)",
             agent=True)
     p = add("mcp-calls", cmd_mcp_calls, "supervisor-mesh MCP tool calls and results from the transcript (by id)",

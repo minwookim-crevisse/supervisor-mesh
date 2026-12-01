@@ -1,0 +1,24 @@
+ ▐▛███▜▌   Claude Code v2.1.332
+  ▝▝   ▝▝   ~/scratch/smv-run/proj
+
+❯ /reload-plugins
+  ⎿  Reloaded: 9 plugins · 118 skills · 24 agents · 0 hooks · 2 plugin MCP servers · 0 plugin LSP servers
+
+❯ /mcp
+────────────────────────────────────────────────────────────────────────────────
+  MCP servers
+  9 servers
+
+    User MCPs
+
+    ✔ example-user-server   4 tools
+
+    Built-in MCPs (always available)
+
+    ✔ example-builtin   3 tools
+
+    Plugin MCPs (/plugin to manage)
+
+  ❯ ✔ plugin:supervisor-mesh:supervisor-mesh   11 tools
+
+  Learn more: https://code.claude.com/docs/en/mcp
