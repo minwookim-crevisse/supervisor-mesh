@@ -18,8 +18,9 @@ reports them on THIS event (D118, `session_not_pm`; projmux unavailable is `proj
 recorded as a CANDIDATE (D123: Claude writes the prompt's transcript entry only after the hook returns): the D110
 transcript proof runs when a tool first cites it (`layers.resolve_event`). A `re-pin <own agent uid>` prompt from a
 role=pm pane is recorded as a pending re-pin instead (D114: mesh_init apply decides; `re_pin_not_self` when it names
-another uid). Anything else records nothing. It prints nothing (a UserPromptSubmit hook's stdout would join the
-prompt) and exits 0 on every error, leaving a `hook_error` line (a fixed code, never a value) in .mesh/events.jsonl.
+another uid). The pin rules are `mesh/pin.py`'s (`pin.hook_decision`, `pin.record_repin`). Anything else records
+nothing. It prints nothing (a UserPromptSubmit hook's stdout would join the prompt) and exits 0 on every error,
+leaving a `hook_error` line (a fixed code, never a value) in .mesh/events.jsonl.
 
 The project root is `CLAUDE_PROJECT_DIR` when set, else the working directory.
 """
@@ -36,15 +37,15 @@ import os  # noqa: E402
 import re  # noqa: E402
 import types  # noqa: E402
 import typing  # noqa: E402
-from dataclasses import MISSING, fields, replace  # noqa: E402
+from dataclasses import MISSING, fields  # noqa: E402
 from enum import Enum  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import identity, layers, tools  # noqa: E402
-from mesh.model import CallerKind, RePin  # noqa: E402
+from mesh import identity, layers, pin, tools  # noqa: E402
+from mesh.model import CallerKind  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
 
@@ -150,26 +151,6 @@ def operator_prompt(payload) -> str | None:
     return None if is_coordination_envelope(prompt) else prompt
 
 
-RE_PIN = "re-pin"
-
-
-def hook_decision(doc, agent_uid: str, prompt: str) -> tuple[str | None, str]:
-    """D109 on a (fresh) document: (hook_error code or None, kind). kind "event": an ordinary operator event of the
-    pinned PM; "re_pin": the operator's `re-pin <own uid>` from a role=pm pane that is not the pinned one, recorded
-    as a pending re-pin (D114: mesh_init apply decides). The session is never pinned here (D118): `record_event`
-    checks it against projmux on every event."""
-    if layers.names(prompt, RE_PIN):
-        if not layers.names(prompt, agent_uid):
-            return "re_pin_not_self", "re_pin"
-        if doc.pm_uid != agent_uid:
-            return None, "re_pin"
-    if doc.pm_uid is None:
-        return "pm_not_pinned", "event"
-    if doc.pm_uid != agent_uid:
-        return "not_pinned_pm", "event"
-    return None, "event"
-
-
 def record_event(env, stdin) -> int:
     root = _root(env)
     store = Store(root / ".mesh")
@@ -192,7 +173,7 @@ def record_event(env, stdin) -> int:
             store.append_hook_error(at, "pm_ambiguous")
             return 0
         uid = who.caller.agent_uid
-        why, _ = hook_decision(store.read().doc, uid, prompt)
+        why, _ = pin.hook_decision(store.read().doc, uid, prompt)
         if why is None:  # D118: the live session projmux reports for this (pinned, or re-pinning) PM agent
             why = layers.session_proof(payload, pmx.claude_session, uid)
         if why is not None:
@@ -200,14 +181,14 @@ def record_event(env, stdin) -> int:
             return 0
 
         def edit(doc, event):
-            _, kind = hook_decision(doc, uid, prompt)
-            return replace(doc, pm_repin=RePin(event.id, uid)) if kind == "re_pin" else doc
+            _, kind = pin.hook_decision(doc, uid, prompt)
+            return pin.record_repin(doc, event.id, uid) if kind == "re_pin" else doc
 
         # D123: a CANDIDATE (Claude writes the transcript entry only after this hook returns); its D110 proof runs
         # when a tool first cites it. Only the hash of the (D118-checked) session id is kept
         candidate = layers.session_sha256(payload["session_id"])
         store.record_operator_event(
-            prompt, at, uid, candidate=candidate, check=lambda doc: hook_decision(doc, uid, prompt)[0], edit=edit
+            prompt, at, uid, candidate=candidate, check=lambda doc: pin.hook_decision(doc, uid, prompt)[0], edit=edit
         )
     except HookRefused as refused:
         store.append_hook_error(at, refused.code)

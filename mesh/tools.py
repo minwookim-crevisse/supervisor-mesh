@@ -16,7 +16,7 @@ recorded (D82). Identity comes from the calling projmux pane (`identity`) only.
 from __future__ import annotations
 
 import os
-from dataclasses import MISSING, dataclass, field, fields, replace
+from dataclasses import MISSING, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping
@@ -33,6 +33,7 @@ from . import (
     layers,
     metrics,
     pane,
+    pin,
     projmux,
     state,
     status,
@@ -391,58 +392,38 @@ class OutsideRoot(MeshError):  # noqa: N818
 
 
 def _pin_check(ctx: Context, caller: Caller):
-    """D109 / D114 at mesh_init apply: None (no pin yet, or the caller is the pinned PM with no re-pin asked), or the
-    pending re-pin to apply. A re-pin needs the operator's hook-recorded `re-pin <this uid>` from this pane (unused),
-    the pinned PM agent not Running (when it is another agent) and the D113 code; anything else is refused and the
-    pin is kept."""
-    try:
-        doc = ctx.store.read().doc
-    except NotInitialized:
-        return None
-    rp = doc.pm_repin if doc.pm_repin is not None and doc.pm_repin.agent_uid == caller.agent_uid else None
-    if doc.pm_uid is None or (doc.pm_uid == caller.agent_uid and rp is None):
-        return None
-    if rp is None:
-        rule = layers.PM_GATE_RULES[layers.OTHER_PM_WHY]  # D141: not the pinned PM
-        detail = layers.with_rule(f"mesh_init apply: {layers.OTHER_PM_WHY}", rule)
-        _refuse(ctx, "mesh_init", RefusalCode.CALLER_NOT_PM, detail, caller, rule)
-    event = layers.resolve_event(ctx.store, rp.event_id, event_prover(ctx))  # D123: may prove the candidate
-    bound = layers.bind_event(
-        ctx.store.read().doc, event, fresh=False, tokens=("re-pin",),
-        unbound="the re-pin event must name `re-pin` (D109)",
-    )  # fmt: skip
-    if isinstance(bound, layers.Unbound):
-        _refuse(ctx, "mesh_init", bound.code, bound.detail, caller)
-    if doc.pm_uid != caller.agent_uid:
-        root, pmx = _adapters(ctx)
-        try:
-            running = any(a.uid == doc.pm_uid and a.phase == "Running" for a in pmx.agents())
-        except ProjmuxUnavailable:
-            running = True  # fail closed
-        if running:
-            _refuse(
-                ctx, "mesh_init", RefusalCode.RE_PIN_REFUSED,
-                "the pinned PM agent is still Running (D114): stop it first, then re-run mesh_init apply", caller,
-            )  # fmt: skip
-    _confirm(ctx, caller, "mesh_init")
-    return rp
+    """D109 / D114 at mesh_init apply (`pin.check_handover`): None, or the pending re-pin to apply. This supplies the
+    effects: the refusal, the operator binding of the re-pin event, projmux's agents answer and the D113 code."""
+
+    def refuse(code: RefusalCode, detail: str, rule: str | None = None):
+        _refuse(ctx, "mesh_init", code, detail, caller, rule)
+
+    def prove(rp) -> None:
+        event = layers.resolve_event(ctx.store, rp.event_id, event_prover(ctx))  # D123: may prove the candidate
+        bound = layers.bind_event(
+            ctx.store.read().doc, event, fresh=False, tokens=(pin.RE_PIN,), unbound=pin.RE_PIN_UNBOUND_WHY
+        )
+        if isinstance(bound, layers.Unbound):
+            refuse(bound.code, bound.detail)
+
+    return pin.check_handover(
+        ctx.store,
+        caller.agent_uid,
+        refuse=refuse,
+        prove=prove,
+        agents=lambda: _adapters(ctx)[1].agents(),
+        confirm=lambda: _confirm(ctx, caller, "mesh_init"),
+    )
 
 
 def _pin(ctx: Context, caller: Caller, repin) -> None:
-    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin."""
+    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin (`pin.apply`)."""
     if caller.kind is not CallerKind.PM or not caller.agent_uid or not ctx.store.initialized():
         return
     with ctx.store.locked() as txn:
-        doc = txn.doc
-        if repin is not None:
-            event = layers.resolve_event(ctx.store, repin.event_id)
-            doc = layers.consume(doc, event, "re_pin", repin.agent_uid, "done")
-            doc = replace(doc, pm_uid=repin.agent_uid, pm_repin=None)
-        elif doc.pm_uid is None:
-            doc = replace(doc, pm_uid=caller.agent_uid)
-        else:
-            return
-        txn.commit(doc)
+        doc = pin.apply(ctx.store, txn.doc, caller.agent_uid, repin)
+        if doc is not None:
+            txn.commit(doc)
 
 
 def event_prover(ctx: Context) -> layers.Prover | None:
@@ -535,9 +516,10 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
             if a.role != "pm":
                 live[a.role] = (*live.get(a.role, ()), a.uid)
     live_hash = None
-    if view.pm_pin(doc, agents if isinstance(agents, tuple) else None)[1]:  # R3: only a pinned PM that is Running
+    uid, running = pin.facts(doc, agents if isinstance(agents, tuple) else None)
+    if running:  # R3: only a pinned PM that is Running
         try:
-            session, _ = ctx.pmx.claude_session(doc.pm_uid)
+            session, _ = ctx.pmx.claude_session(uid)
         except ProjmuxUnavailable:
             session = None  # a diagnostic: `unknown`, never a refusal
         live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)

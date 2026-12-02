@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping
 
-from . import hints, metrics, status
+from . import hints, metrics, pin, status
 from .init import OnboardingFacts
 from .model import ActionKind, Caller, Doc, OperatorEvent, Phase
 from .projmux import _TRANSIENT, Agent, instant
@@ -123,7 +123,7 @@ def project_view(snap: Snapshot) -> View:
         metrics=metrics.counters(doc, snap.events) if snap.metrics and doc else None,
         metrics_asked=snap.metrics,
         roles=snap.roles,
-        pm=pm_pin(doc, snap.agents),
+        pm=pin.facts(doc, snap.agents),
         pm_session=pm_session(doc, snap.pm_live_hash, snap.events, snap.handoff_mtime),
         onboarding=onboarding(snap),
         next=next_steps(snap),
@@ -193,8 +193,8 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
     D102 stall in `stalls` order (a readiness refusal gives the lead registration hint instead, D128), then the WO-0063
     worktree entries (`worktree_steps`)."""
     out = []
-    uid, running = pm_pin(snap.doc, snap.agents)
-    if running is False and any(a.uid == uid for a in snap.agents or ()):  # A9 (Q7): listed, not Running
+    uid = pin.offline_uid(snap.doc, snap.agents)
+    if uid is not None:  # A9 (Q7): listed, not Running
         caller = snap.caller
         own = caller.agent_uid if caller.kind.value == "pm" and caller.agent_uid != uid else None
         out.append(entry(hints.PM_RESUME, **hints.pm_resume_status(uid, own)))
@@ -253,15 +253,6 @@ def registration_resume(doc: Doc | None, agents: tuple[Agent, ...] | None, item_
 def with_registration_hint(doc: Doc | None, agents: tuple[Agent, ...] | None, stall: dict) -> dict:
     resume = registration_resume(doc, agents, stall["item_id"])
     return stall if resume is None else {**stall, "hint": hints.LEAD_REGISTRATION.render(**resume)}
-
-
-def pm_pin(doc: Doc | None, agents: tuple[Agent, ...] | None) -> tuple[str | None, bool | None]:
-    """D137: the pinned PM uid, and whether the one agents answer has it with phase Running (another phase or absent:
-    False). No pin, or projmux unavailable: running is None (nothing to look up / no answer)."""
-    uid = doc.pm_uid if doc else None
-    if uid is None or agents is None:
-        return uid, None
-    return uid, any(a.uid == uid and a.phase == "Running" for a in agents)
 
 
 def pm_session(

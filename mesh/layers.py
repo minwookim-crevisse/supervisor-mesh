@@ -17,7 +17,7 @@ A test (tests/test_mesh_review_w5.py) asserts that no other module re-implements
                       (D92, D115: never a regex)
   JSON input          `parse_json`: THE parser of every JSON mesh reads (a tool call line, --json, a hook payload,
                       state.json, the logs, projmux output): one nesting-depth bound, never a RecursionError (F8)
-  caller proof        `proven_caller` (D108 ancestry, D109 PM pin) for every non-read-only call; `pm_gate`
+  caller proof        `proven_caller` (D108 ancestry, D109 PM pin: `pin.verdict`) for every non-read-only call
   operator proof      `transcript_prover` (D110 at cite time, D123): a candidate event is the latest real user
                       prompt of the PM transcript
   confirmation        `confirm` (D113, D121): a one-time code shown only in a tmux popup on the PM pane's client;
@@ -43,7 +43,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, NoReturn, Sequence, TextIO, TypeVar
 
-from . import hints
 from .model import (
     Caller,
     CallerKind,
@@ -51,7 +50,6 @@ from .model import (
     EventProof,
     EventUse,
     MeshError,
-    NotInitialized,
     OperatorEvent,
     Proposal,
     Refusal,
@@ -470,39 +468,11 @@ ANCESTRY_WHY = (
     "this process does not descend from the claude process of the pane its environment names (D108): run mesh from "
     "that pane's own Claude session"
 )
-PM_AMBIGUOUS_WHY = (
-    "more than one live role=pm agent in this project (D109): the operator removes the role=pm label from every agent "
-    "but the PM (or stops it), then retry"
-)
-NOT_PINNED_WHY = (
-    "this project's state.json has no pinned PM (D109): the operator has the PM run mesh_init (dry run, then apply) "
-    "from the PM pane to pin it"
-)
-_NOT_PINNED_PANE = "this pane is not the pinned PM (D109)"
-_RE_PIN = (
-    "stop the pinned PM, the operator types `re-pin <this agent's uid>` in this pane, then this PM runs mesh_init "
-    "apply and the operator confirms the popup code (D114)"
-)
-OTHER_PM_WHY = f"{_NOT_PINNED_PANE}. To move the pin: {_RE_PIN}"
-
-
-OFFLINE_PM_WHY = f"{_NOT_PINNED_PANE}. {hints.pm_resume_refusal()}"
-# A9 (rulings a3, a3-2): the pin is on a PM agent projmux still lists, not Running: resume first, then the current
-# re-pin steps; no agent uid (the caller's own is in mesh_status next). Rule code: not_pinned_pm, as OTHER_PM_WHY
-
-
-PM_GATE_RULES = {
-    PM_AMBIGUOUS_WHY: "pm_ambiguous",
-    NOT_PINNED_WHY: "pm_not_pinned",
-    OTHER_PM_WHY: "not_pinned_pm",
-    OFFLINE_PM_WHY: "not_pinned_pm",
-}
-# D141: the fixed rule of each `pm_gate` answer (the hook_error codes of the same cases)
 
 
 def caller_rule(caller: Caller) -> str:
     """D141: why `caller` is not the PM, as the fixed code a caller_not_pm refusal carries: an UNKNOWN caller's own
-    rule (resolve, ancestry or pm_gate) or `unknown_caller` (an injected UNKNOWN without one); any other caller
+    rule (resolve, ancestry or the pin verdict) or `unknown_caller` (an injected UNKNOWN without one); any other caller
     `not_pm_role`."""
     if caller.kind is CallerKind.UNKNOWN:
         return caller.rule or "unknown_caller"
@@ -513,38 +483,15 @@ def with_rule(detail: str, rule: str) -> str:
     return f"{detail} (rule: {rule})"
 
 
-def pm_gate(
-    store: Store, agent_uid: str | None, live_pms: int, *, unpinned_ok: bool = False, agents: Sequence = ()
-) -> str | None:
-    """D109: why a role=pm caller may NOT act as the PM, or None. Exactly one live role=pm agent, and it is the pinned
-    one. `unpinned_ok` (mesh_init only): the pin itself is decided by mesh_init (first pin, migration, re-pin).
-    `agents`: the agents answer identity resolved from; a pinned agent in it that is not Running is offline (A9)."""
-    if live_pms != 1:
-        return PM_AMBIGUOUS_WHY
-    if unpinned_ok:
-        return None
-    try:
-        doc = store.read().doc
-    except NotInitialized:
-        return None  # no project state yet: nothing but mesh_init can act, and mesh_init pins
-    if doc.pm_uid is None:
-        return NOT_PINNED_WHY
-    if doc.pm_uid == agent_uid:
-        return None
-    if any(a.uid == doc.pm_uid and a.phase != "Running" for a in agents):
-        return OFFLINE_PM_WHY
-    return OTHER_PM_WHY
-
-
 def proven_caller(resolve: Callable[[], Caller], store: Store, tool: str | None = None) -> Caller:
     """The caller of a NON-read-only call. A production resolver (`identity.PaneCaller`) is checked: the calling
     process descends from the named pane's claude process (D108; no claude pid = fail closed) and a PM passes
-    `pm_gate` (D109). A failed check is UNKNOWN with a `why` the refusal shows and its fixed `rule` (D141). An
+    `pin.verdict` (D109). A failed check is UNKNOWN with a `why` the refusal shows and its fixed `rule` (D141). An
     injected caller (tests) is taken as given."""
     resolved = getattr(resolve, "resolved", None)
     if resolved is None:
         return resolve()
-    from . import identity  # identity -> projmux -> layers: imported at call time
+    from . import identity, pin  # identity -> projmux -> layers, pin -> layers: imported at call time
 
     r = resolved()
     caller = r.caller
@@ -553,9 +500,9 @@ def proven_caller(resolve: Callable[[], Caller], store: Store, tool: str | None 
     if not identity.descends_from(os.getpid(), r.claude_pid):
         return Caller.unknown(ANCESTRY_WHY, "not_descendant")
     if caller.kind is CallerKind.PM:
-        why = pm_gate(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init", agents=r.agents)
-        if why:
-            return Caller.unknown(why, PM_GATE_RULES[why])
+        denied = pin.verdict(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init", agents=r.agents)
+        if denied:
+            return Caller.unknown(denied.why, denied.rule)
     return caller
 
 

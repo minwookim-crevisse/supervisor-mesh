@@ -5,9 +5,9 @@
 ## Facts
 - The pin is the projmux agent uid (D109), not a pane id. `projmux agent resume uid:<pinned>` keeps the uid, so no re-pin is needed; WO-0045 makes the refusal and `next[0]` say resume first (A9).
 - A re-pin is needed only when a NEW PM agent was created. Today the operator does four steps: find the new uid, type `re-pin <uid>` in the new PM pane (D110 human prompt), have the PM run `mesh_init apply`, type the D113 popup code. The pinned agent must not be Running (D114).
-- The pin rules live in five places: `mesh/cli.py` `hook_decision` (records the pending re-pin), `mesh/tools.py` `_pin_check` / `_pin` (D114 checks, D113, the move), `mesh/layers.py` `pm_gate` (D109 refusal, used by `proven_caller`), `mesh/model.py` `RePin`, `mesh/view.py` (the `pm` facts).
+- Before WO-0056 the pin rules lived in five places (`mesh/cli.py` `hook_decision`, `mesh/tools.py` `_pin_check` / `_pin`, `mesh/layers.py` `pm_gate`, `mesh/model.py` `RePin`, `mesh/view.py`). Since WO-0056 they live in `mesh/pin.py` (verdict, hook decision, handover check and apply, facts); the re-pin event proof stays a callback from `mesh/tools.py`.
 
-## Candidate 1 - one PM pin module (decided)
+## Candidate 1 - one PM pin module (decided; built as WO-0056)
 - New module `mesh/pin.py` owns the pin state and every handover rule (D109, D114, D117, D120). Its interface is two things: a verdict (may this caller act as the PM, and if not, which rule) and the handover transition. The hook, `mesh_init`, `proven_caller` and the view call it.
 - A pure move: byte-identical refusals, hook_error codes and `mesh_status` output; existing tests unchanged; one new table test over the pin cases (no pin, same uid, other uid Running, other uid offline, two live PMs, pending re-pin, re-pin naming another uid).
 - Order after WO-0045 (same files: `mesh/tools.py`, `mesh/identity.py`, `mesh/view.py`).
