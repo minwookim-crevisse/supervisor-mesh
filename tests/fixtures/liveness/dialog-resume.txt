@@ -1,0 +1,13 @@
+ ▐▛███▜▌   Claude Code v2.1.332
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ This session is 3 days old and 180k tokens.
+
+ Resuming the full session will use a large part of your usage limits.
+ We recommend resuming from a summary.
+
+ ❯ 1. Resume from summary (recommended)
+   2. Resume full session as-is
+   3. Don't ask me again
+
+ Enter to confirm · Esc to cancel

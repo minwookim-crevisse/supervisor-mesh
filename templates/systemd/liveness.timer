@@ -1,0 +1,12 @@
+# supervisor-mesh liveness watch timer (D143): every 2 minutes, from 2 minutes after boot.
+[Unit]
+Description=supervisor-mesh liveness watch timer for <name>
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+Persistent=false
+Unit=<service>
+
+[Install]
+WantedBy=timers.target

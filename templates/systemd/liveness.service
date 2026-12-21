@@ -1,0 +1,11 @@
+# supervisor-mesh liveness watch (D143): one read-only pass that writes events lines and sends due alerts.
+# Filled in and installed by `mesh liveness install --yes` (operator only); removed by `mesh liveness uninstall --yes`.
+[Unit]
+Description=supervisor-mesh liveness watch for <name>
+
+[Service]
+Type=oneshot
+WorkingDirectory=<root>
+# only the directories of the tools the pass runs (python3, projmux, tmux, git), never the shell PATH
+ExecSearchPath=<search_path>
+ExecStart=<root>/.mesh/bin/mesh liveness --once

@@ -31,6 +31,7 @@ from . import (
     identity,
     init,
     layers,
+    liveness,
     metrics,
     pane,
     pin,
@@ -51,6 +52,7 @@ from .model import (
     DispatchSend,
     InvalidArgs,
     Item,
+    LivenessConfig,
     MeshError,
     NewArgs,
     NotInitialized,
@@ -541,7 +543,22 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         now=ctx.clock(),
         onboarding=init.onboarding_facts(ctx.root, verify.child_env(ctx.env)) if ctx.root else None,
         worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
+        liveness=_liveness(ctx, doc, live, agents if isinstance(agents, tuple) else None),
+        liveness_units=liveness.units_installed(ctx.root, ctx.env) if ctx.root and doc is not None else None,
     )
+
+
+def _liveness(ctx: Context, doc, live, agents: tuple[Agent, ...] | None) -> tuple[dict, ...]:
+    """D143 W3 (PM ruling Q3): read-only rows from the same agents answer; writes nothing, alerts nobody. A
+    `[liveness]` section that does not parse gives the defaults here (a status call is never refused for it)."""
+    if ctx.root is None or ctx.pmx is None or doc is None:
+        return ()
+    try:
+        cfg = liveness.read_config(ctx.root)
+    except MeshError:
+        cfg = LivenessConfig()
+    events = ctx.store.event_lines()
+    return liveness.rows(doc, live, agents, ctx.pmx, ctx.tmux or Tmux(ctx.env), events, ctx.clock(), cfg)
 
 
 def _worktrees(root: Path, env: Mapping[str, str]) -> view.Worktrees | None:

@@ -45,6 +45,9 @@ CLI fallback with the same behaviour: `.mesh/bin/mesh mesh_init --stack <stack>`
 6. **Companions (detect, never install).** Run `python3 "${CLAUDE_PLUGIN_ROOT}/skills/init/companions.py"` and report its lines (`companion <name>: installed|missing`) for the recommended companions: a spec/brainstorm tool (`ready`, `office-hours`), plan reviews (`plan-eng-review`), `karpathy-guidelines`. Do not read, cat or print the plugin registry or any other user config yourself — the helper checks presence by name only and prints nothing else. For missing ones, say where they come from; do not copy or install them. This helper and these steps never install anything; installing the D88 companions is only the separate, operator-approved `companions_install` call above.
 7. **Next step.** Follow the stage guide in `mesh_status` (`onboarding`): background docs into `docs/reference/` → the PM's `docs/reference/SUMMARY.md` → stack → fill Part B → `/supervisor-mesh:spawn-roles` → the first commit (Ship) → ONE goal with `/supervisor-mesh:run <goal>`.
 
+## Liveness timer (operator only, D143)
+Once a lead holds work, `mesh_status` `next` names `liveness.install`. The step is the operator's, never the PM's (no MCP tool installs it): in a shell at the project root the operator runs `.mesh/bin/mesh liveness install`, reads the two systemd user units it prints (a `.service` running `.mesh/bin/mesh liveness --once` and a `.timer` every 2 minutes), then reruns `.mesh/bin/mesh liveness install --yes` to write and enable them. `.mesh/bin/mesh liveness uninstall --yes` removes them. Where `systemctl --user` is not usable it refuses (`systemd_absent`); a project path with spaces or shell characters is refused (`unsafe_path`).
+
 ## Guardrails
 - Never overwrite; never delete. Secrets are never written anywhere.
 - Do not hand-write the pillar files when the script can — the script is the idempotency guarantee. Use Edit only to fill Part B values the operator gives you.

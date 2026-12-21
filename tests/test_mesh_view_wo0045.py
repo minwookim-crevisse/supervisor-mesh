@@ -147,7 +147,7 @@ OLD_KEYS = [
     "ok", "initialized", "identity", "items", "leads", "pending_actions", "companions", "launcher", "last_event",
     "overlaps", "stalls",
 ]  # fmt: skip
-NEW_KEYS = ["roles", "pm", "pm_session", "onboarding", "next", "handoff", "worktrees"]  # WO-0063: worktrees last
+NEW_KEYS = ["roles", "pm", "pm_session", "onboarding", "next", "handoff", "worktrees", "liveness"]  # D143: last
 
 
 class KeyOrderTests(Case):

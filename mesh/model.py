@@ -867,6 +867,14 @@ class Config:
         return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+@dataclass(frozen=True, slots=True)
+class LivenessConfig:
+    """D143 `[liveness]` (W6, L2): read per call by `mesh/liveness.py`, never stored, outside the verify hash."""
+
+    stall_after_min: int = 20  # 5-240: no transcript, subagent transcript or screen change for this long is a stall
+    held_items: tuple[str, ...] = ()  # PF-039: items held by a decision; the watch skips them
+
+
 PREPARE_KIND = "prepare"  # the evidence kind of the D91 prepare run; reserved: no verify command may use it
 
 

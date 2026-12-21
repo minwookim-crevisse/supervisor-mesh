@@ -203,7 +203,7 @@ class D3WorktreesTests(StatusCase):
     def test_a_clean_repo_gives_no_outside_and_no_hint_and_the_key_is_last(self):
         self.repo()
         d = self.status()
-        self.assertEqual(list(d)[-1], "worktrees")
+        self.assertEqual(list(d)[-2:], ["worktrees", "liveness"])  # D143 W3: liveness after it
         want = {"root": str(self.wt_root), "outside": [], "root_outside": False, "main_outside": False}
         self.assertEqual(d["worktrees"], want)
         self.assertFalse([i for i in self.ids(d) if i.startswith("worktrees.")])

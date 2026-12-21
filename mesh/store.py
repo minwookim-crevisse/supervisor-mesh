@@ -5,8 +5,10 @@ One writer per file, no split state:
   refusals.jsonl  appended ONLY by `Store.append_refusal`: a refusal never touches state.json, so it cannot touch an
                   item or its version (invariant 1, D68)
   events.jsonl    appended ONLY by `Store.record_operator_event` (operator prompts recorded by the PM-pane hook),
-                  `Store.append_receipt` (tool receipts: type "receipt", never read back as an operator event) and
-                  `Store.append_hook_error` (type "hook_error": the hook failed and recorded nothing)
+                  `Store.append_receipt` (tool receipts: type "receipt", never read back as an operator event),
+                  `Store.append_hook_error` (type "hook_error": the hook failed and recorded nothing) and
+                  `Store.append_liveness` (D143: types liveness_seen / liveness_unknown / stall_alert only, written by
+                  `mesh liveness --once`; never read back as an operator event)
 Both logs may hold operator prompt text: they are meant to be gitignored; state.json is meant to be committed.
 
 state.json protocol (section 8):
@@ -75,6 +77,7 @@ __all__ = [
 ]
 
 
+LIVENESS_TYPES = ("liveness_seen", "liveness_unknown", "stall_alert")  # D143: the only types append_liveness writes
 FILE_MODE = 0o600  # every file under .mesh/ is owner-only: events.jsonl and refusals.jsonl hold operator prompt text
 
 
@@ -441,6 +444,17 @@ class Store:
         """Section 9a: the hook never blocks a prompt; a failure leaves this line (an error class, never the prompt
         text, an env value or a path) and records no operator event."""
         self._append(self.events_path, {"type": "hook_error", "at": at, "error": error})
+
+    def append_liveness(self, record: dict) -> None:
+        """D143 (PM ruling Q8): a liveness watch line. Another type is refused (InvalidArgs); nothing is written."""
+        if record.get("type") not in LIVENESS_TYPES:
+            raise InvalidArgs(f"append_liveness takes only the types {', '.join(LIVENESS_TYPES)}")
+        self._append(self.events_path, record)
+
+    def event_lines(self) -> list[dict]:
+        """Every parsable line of events.jsonl, in log order (a torn line is skipped). Raw records: an `operator`
+        line here is NOT a genuine operator event; only `operator_events` / `get_event` decide that."""
+        return self._lines(self.events_path)
 
     def operator_events(self) -> list[OperatorEvent]:
         """The operator events that are genuine (see `get_event`), in log order."""

@@ -7,7 +7,7 @@
                 worktrees from ONE `git worktree list --porcelain` (WO-0063)
   project_view  Snapshot -> View, pure: no store, no projmux, no filesystem, no clock
   render        View -> the `mesh_status` dict: the WO-0044 keys keep name, shape and order (a lead row gains `uids`,
-                D137); the WO-0045 keys follow them, then `worktrees` (WO-0063), last
+                D137); the WO-0045 keys follow them, then `worktrees` (WO-0063), then `liveness` (D143 W3), last
 """
 
 from __future__ import annotations
@@ -53,6 +53,8 @@ class Snapshot:
     now: str  # the clock, read once with the rest (the handoff age)
     onboarding: OnboardingFacts | None  # D130: the stage file facts and the R2 git fact; None: no project root
     worktrees: Worktrees | None = None  # WO-0063: None when git could not answer (not a repo, a failing git)
+    liveness: tuple[dict, ...] = ()  # D143 W3: the liveness rows of one read-only pass (`liveness.rows`)
+    liveness_units: bool | None = None  # D143 W8: this project's timer unit file exists (a stat); None: not known
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,14 @@ class View:
     next: tuple[dict, ...]  # Q11: at most 3 `{id, text, operator_only, command}`, the first is "do now"
     handoff: tuple[int | None, bool]  # D129 (age_s, warn)
     worktrees: Worktrees | None = None  # WO-0063 D3
+    liveness: tuple[dict, ...] = ()  # D143 W3
+
+
+def lead_roles(doc: Doc | None, live: Mapping[str, object] | None) -> list[str]:
+    """The lead roles `mesh_status` lists and the liveness watch watches: every role of a non-terminal item and every
+    live non-pm role, sorted."""
+    roles = {i.contract.role for i in doc.items.values() if not i.phase.terminal} if doc else set()
+    return sorted(roles | set(live or ()))
 
 
 def attempt_log(action) -> list[str]:
@@ -98,7 +108,6 @@ def project_view(snap: Snapshot) -> View:
     by_state: dict[str, list[str]] = {}
     for item in items:
         by_state.setdefault(item.phase.value, []).append(item.id)
-    roles = {i.contract.role for i in items if not i.phase.terminal}
     live = snap.live
     return View(
         initialized=doc is not None,
@@ -106,7 +115,7 @@ def project_view(snap: Snapshot) -> View:
         items=tuple((phase, tuple(ids)) for phase, ids in by_state.items()),
         leads=tuple(
             Lead(r, None, None) if live is None else Lead(r, r in live, tuple(sorted(live.get(r, ()))))
-            for r in sorted(roles | set(live or ()))
+            for r in lead_roles(doc, live)
         ),
         pending_actions=tuple(
             {"item_id": i.id, "action_id": a.action_id, "kind": a.kind.value, "attempts": attempt_log(a)}
@@ -129,6 +138,7 @@ def project_view(snap: Snapshot) -> View:
         next=next_steps(snap),
         handoff=handoff(snap),
         worktrees=snap.worktrees,
+        liveness=snap.liveness,
     )
 
 
@@ -191,7 +201,8 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
     """Q11, in this order, the first NEXT_MAX: resume the pinned PM when it is offline (A9: the PM's authority and
     context come first), the onboarding stage while setup is open (the PM finishes setup first), then one entry per
     D102 stall in `stalls` order (a readiness refusal gives the lead registration hint instead, D128), then the WO-0063
-    worktree entries (`worktree_steps`)."""
+    worktree entries (`worktree_steps`), then the D143 W8 operator-only timer install while a lead holds a running or
+    verifying item and no unit file exists."""
     out = []
     uid = pin.offline_uid(snap.doc, snap.agents)
     if uid is not None:  # A9 (Q7): listed, not Running
@@ -210,6 +221,8 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
         if sh is not None:
             out.append(entry(sh, f"{st['item_id']} ({st['role']})"))
     out.extend(worktree_steps(snap.doc, snap.worktrees))
+    if snap.doc is not None and snap.liveness_units is False and any(r["uid"] and r["item_ids"] for r in snap.liveness):
+        out.append(entry(hints.LIVENESS_INSTALL))  # D143 W8: a lead holds work and no timer watches it
     return tuple(out[:NEXT_MAX])
 
 
@@ -334,4 +347,5 @@ def render(view: View) -> dict:
             "main_outside": wt.main_outside,
         }
     )
+    out["liveness"] = [dict(r) for r in view.liveness]  # D143 W3: after worktrees, last
     return out

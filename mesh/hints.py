@@ -170,6 +170,27 @@ WORKTREE_CLEANUP = Hint(
 )
 
 
+# ---------------------------------------------------------------- D143 liveness watch: alert texts, the install step
+LIVENESS_RECOVERY = {  # by cause; the operator recovers a stalled lead, the watch never does
+    "usage_limit": "the account usage limit: the operator waits for the reset or runs /login or /usage-credits there",
+    "spend_limit": "the spend limit: the operator asks the account admin to raise it, then sends a prompt there",
+    "dialog": "a dialog (resume, trust, permission or a menu) waits in the pane: the operator answers it",
+    "idle_prompt": "the lead sits at an empty prompt: nudge it with a projmux message, or the operator looks at it",
+    "no_session": "the session gets nothing (PF-033): the operator restarts it, /exit then `projmux agent resume`",
+    "pane_dead": "the pane is gone: the operator resumes or respawns the lead",
+    "unknown": "the cause is not recognised: the operator looks at the pane",
+    "watch_blind": "the watch cannot read this lead (projmux or tmux failing): the operator checks projmux",
+}
+LIVENESS_INSTALL = Hint(
+    "liveness.install",
+    "no liveness timer for this project (D143): the operator runs `.mesh/bin/mesh liveness install` in a shell at the "
+    "project root, reads the two units it prints, then reruns it with --yes (the step is in /supervisor-mesh:init); "
+    "the PM never runs it",
+    True,
+    "/supervisor-mesh:init",
+)
+
+
 def catalogue() -> tuple[Hint, ...]:
     """Every `Hint` (U2: unique ids; an operator_only hint names its `/` command)."""
     return (
@@ -181,6 +202,7 @@ def catalogue() -> tuple[Hint, ...]:
         WORKTREES_ROOT_OUTSIDE,
         WORKTREES_OUTSIDE,
         WORKTREE_CLEANUP,
+        LIVENESS_INSTALL,
     )
 
 

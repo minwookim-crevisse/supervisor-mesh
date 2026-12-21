@@ -1,0 +1,13 @@
+ ▐▛███▜▌   Claude Code v2.1.332
+
+❯ What stopped the backend lead yesterday?
+
+● The backend lead stopped on its spend limit. Its pane showed
+  "Usage limit reached · limit resets 3:40pm" and then
+  "You've hit your individual spend limit · run /usage-credits".
+  It was resumed after the limit reset, and it works now.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 11 agents

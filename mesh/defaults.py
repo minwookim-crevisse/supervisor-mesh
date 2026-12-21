@@ -31,6 +31,10 @@ operator_channel = "terminal"
 # [pane_command]
 # render_wait_s = 15  # how long a typed slash command may take to reach the lead's input box before Enter (D125)
 # proposal_ttl_s = 600  # how long the operator may approve a proposed command by naming its P-id (D141)
+
+# [liveness]
+# stall_after_min = 20  # 5-240: a lead with a running/verifying item and no transcript or screen change is stalled
+# held_items = []       # item ids held by a decision: the liveness watch skips them (D143 W6)
 """
 
 _VERIFY = """

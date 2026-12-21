@@ -5,6 +5,9 @@
                                                        listed by hand); prints the tool's JSON result on stdout;
                                                        exit 0 ok, 1 refused or failed, 2 usage error
     mesh event record --source terminal                the section-9a UserPromptSubmit hook (via .mesh/bin/mesh)
+    mesh liveness [--json]                             D143: one read-only liveness pass over the project's leads
+    mesh liveness --once                               D143: one pass that writes events lines and sends due alerts
+    mesh liveness install|uninstall [--yes] [--dry-run] D143 W8, operator only: the per-user systemd timer
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -44,10 +47,11 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import identity, layers, pin, tools  # noqa: E402
-from mesh.model import CallerKind  # noqa: E402
+from mesh import identity, layers, liveness, pin, tools  # noqa: E402
+from mesh.model import CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
+from mesh.tmux import Tmux  # noqa: E402
 
 
 def _root(env) -> Path:
@@ -99,7 +103,61 @@ def parser() -> argparse.ArgumentParser:
     ev_sub = ev.add_subparsers(dest="event_command", required=True, metavar="<event command>")
     rec = ev_sub.add_parser("record", help="record the hook's prompt as an operator event (PM pane only)")
     rec.add_argument("--source", choices=["terminal"], default="terminal")
+    lv = sub.add_parser("liveness", help="D143: is each lead doing anything (read-only)")
+    lv.add_argument("--json", dest="as_json", action="store_true", help="print the rows as JSON")
+    lv.add_argument("--once", action="store_true", help="one pass that writes events lines and sends due alerts")
+    lv.add_argument("action", nargs="?", choices=["install", "uninstall"], help="operator only: the systemd timer")
+    lv.add_argument("--yes", action="store_true", help="install / uninstall for real (else print only)")
+    lv.add_argument("--dry-run", dest="dry_run", action="store_true", help="print only")
     return ap
+
+
+def liveness_units(env, action: str, yes: bool, dry_run: bool) -> int:
+    """D143 W8, operator only (no MCP tool calls it): print the units; act only with --yes. A refusal: exit 1."""
+    fn = liveness.install if action == "install" else liveness.uninstall
+    try:
+        return fn(_root(env), env, yes=yes, dry_run=dry_run, out=lambda s: sys.stdout.write(s + "\n"))
+    except liveness.LivenessRefused as exc:
+        layers.log(f"refused: {exc.code}: {exc}")  # fixed refusal texts, no value
+        return 1
+
+
+def liveness_once(env) -> int:
+    """D143 W5: `mesh liveness --once` (what the timer runs): one pass, a one-line JSON summary of counts, exit 0.
+    Only an unparsable `[liveness]` section is an error (exit 2)."""
+    try:
+        summary = liveness.once(_root(env), env, tools.utc_now())
+    except MeshError as exc:
+        layers.log(str(exc))
+        return 2
+    sys.stdout.write(json.dumps(summary, separators=(",", ":")) + "\n")
+    return 0
+
+
+def liveness_report(env, as_json: bool) -> int:
+    """D143 W3: one read-only pass (no events line, no alert, nothing typed). A projmux that cannot answer gives
+    `unknown` rows, never an error; an unparsable `[liveness]` section is a usage error (exit 2)."""
+    root = _root(env)
+    try:
+        cfg = liveness.read_config(root)
+    except MeshError as exc:
+        layers.log(str(exc))
+        return 2
+    store = Store(root / ".mesh")
+    try:
+        doc = store.read().doc
+    except NotInitialized:
+        doc = None
+    pmx = Projmux(env)
+    agents, live = liveness.live_agents(pmx, root)
+    rows = liveness.rows(doc, live, agents, pmx, Tmux(env), store.event_lines(), tools.utc_now(), cfg)
+    if as_json:
+        sys.stdout.write(json.dumps(list(rows), ensure_ascii=False, separators=(",", ":")) + "\n")
+    else:
+        for r in rows:
+            fields_ = (r["role"], r["uid"] or "-", r["state"], r["cause"] or "-", ",".join(r["item_ids"]))
+            sys.stdout.write(" ".join(fields_) + "\n")
+    return 0
 
 
 def call_tool(name: str, ns: argparse.Namespace, env) -> int:
@@ -206,6 +264,10 @@ def main(argv=None, env=None) -> int:
     if ns._tool == "event":
         layers.quiet_stdout()  # a UserPromptSubmit hook's stdout would be added to the prompt
         return record_event(env, sys.stdin)
+    if ns._tool == "liveness":
+        if ns.action:
+            return liveness_units(env, ns.action, ns.yes, ns.dry_run)
+        return liveness_once(env) if ns.once else liveness_report(env, ns.as_json)
     return call_tool(ns._tool, ns, env)
 
 

@@ -12,6 +12,8 @@ Flags pinned from `projmux --help` (0.18.0), read-only:
                                           claude.process.pid}
   agent status get uid:<a>             -> "<kind> observedAt=... ..." kind in unknown|idle|in_progress|
                                           approval_required|input_required|response_complete
+  attention list --json --all          -> [{pane, attention_state, ...}]  ("" = not flagged; D143)
+  attention toggle <%pane>             flags an unflagged pane (D143 W4; mesh never calls `attention clear`)
   agent message send <agent-ref> [--source <agent-ref>] [--message-ref <ref>] -- <text>
                                           exits non-zero after printing a failed, refused, expired or stale receipt
 Every failure (spawn error, timeout, non-zero exit, unusable JSON) is `ProjmuxUnavailable`: the caller fails closed.
@@ -216,6 +218,25 @@ class Projmux:
             raise ProjmuxUnavailable("projmux describe agent: not an object")
         claude = _obj(_obj(_obj(data, "status"), "sessionRef"), "claude")
         return _str(claude.get("sessionId")) or None, _str(claude.get("transcriptPath")) or None
+
+    def attention_flags(self) -> dict[str, str]:
+        """D143 (PM ruling Q4): tmux pane id -> its attention_state ("" = not flagged), from `attention list --json
+        --all` (read-only; `--all`: every live pane, not only the current session's). ProjmuxUnavailable on failure."""
+        r = self._run("attention", "list", "--json", "--all")
+        if not r.ok:
+            raise ProjmuxUnavailable(f"projmux attention list failed (exit {r.code})")
+        try:
+            data = layers.parse_json(r.out)
+        except ValueError:
+            raise ProjmuxUnavailable("projmux attention list: output is not JSON") from None
+        if not isinstance(data, list):
+            raise ProjmuxUnavailable("projmux attention list: not a list")
+        return {_str(x.get("pane")): _str(x.get("attention_state")) for x in data if isinstance(x, dict)}
+
+    def attention_toggle(self, pane: str) -> bool:
+        """D143 W4: flag a pane the caller found unflagged (a toggle on a flagged pane would unflag it). There is no
+        clear: the watch never takes a flag away."""
+        return self._run("attention", "toggle", pane).ok
 
     def send(self, target_uid: str, source_uid: str | None, text: str, message_ref: str) -> Sent:
         """argv only (no shell, so backticks and `$` in the text are inert). A non-zero exit is a non-delivered
