@@ -1,0 +1,15 @@
+
+● started                                                                
+
+  The example item moved from ready to running. As asked, nothing was
+  submitted, edited or sent, and no worker was started. Waiting for
+  further instructions.                                                  
+
+✻ Cogitated for 58s · done 1:05 PM          
+
+─── ↑ 1 more ────────────────────────────────────────────────────────────
+  second line of an unsent example draft, still in the input box and
+  never submitted; the first line is hidden above the top rule of the    
+  box.   
+─────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)                                 

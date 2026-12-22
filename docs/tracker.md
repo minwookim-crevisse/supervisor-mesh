@@ -74,11 +74,13 @@
 | WO-0068 | dependent items that land in one commit (adopt1 PF-023): design first | backend+qa | 0.3.x | open 2026-12-21; design not written |
 | WO-0069 | dead or lease-less lead detection and recovery steps in mesh_status; no raw pane moves (adopt1 PF-030, PF-031; plugin PM repro 2026-12-21) | backend+qa | 0.3.0 | open 2026-12-21; order not written |
 | WO-0070 | tracker_render replaces hosts and URLs in goal text (adopt1 PF-032) | backend+qa | 0.3.0 | open 2026-12-21; order not written |
-| WO-0071 | liveness watch: running/verifying items whose lead shows no transcript activity for N min, machine-readable blocked state, PM and operator alert (adopt1 PF-035 P0, PF-038, PF-033) | backend+qa | 0.3.0 | pass 2026-12-21 (lead PASS, rulings Q1-Q9; PM: base f28428f fails, now 100 OK; units checked, ExecSearchPath only tool dirs); commit WO-0075; live check WO-0074 next |
+| WO-0071 | liveness watch: running/verifying items whose lead shows no transcript activity for N min, machine-readable blocked state, PM and operator alert (adopt1 PF-035 P0, PF-038, PF-033) | backend+qa | 0.3.0 | done: committed 0031bc1, pushed (D143); live check WO-0074 |
 | WO-0072 | state root outside the repo, approval proofs separate from the work record (adopt1 PF-034); reverses D134, touches D111 | backend+security+qa | 0.4.0 | open 2026-12-21; design and DEC first |
 | WO-0073 | pause/resume for items held by a decision (adopt1 PF-039): new phase, formal model update, schema bump | backend+qa | 0.3.x | open 2026-12-21; design first |
-| WO-0074 | live check of WO-0071 liveness watch | qa | 0.3.0 | planned 2026-12-21; depends WO-0071 committed |
-| WO-0075 | commit WO-0071 (liveness watch) + PM docs (D143, liveness design, PF-021..039 triage, WO-0067..0075 rows); no version bump | ship | 0.3.0 | ordered 2026-12-21 |
+| WO-0074 | live check of WO-0071 liveness watch | qa | 0.3.0 | interim 2026-12-22: K1 PARTIAL, K2 FAIL, K4/K6 PASS, K5 not run (alert path broken outside a pane); rework WO-0076, then rerun K1/K2/K5 on the kept scratch project |
+| WO-0075 | commit WO-0071 (liveness watch) + PM docs (D143, liveness design, PF-021..039 triage, WO-0067..0075 rows); no version bump | ship | 0.3.0 | done 2026-12-22: 0031bc1 pushed by the operator in the Ship pane |
+| WO-0076 | liveness rework from the live run: screen hash while files are fresh, explicit projmux socket and a watch-owned stall marker, PM message with an explicit source, real /resume picker fixture (WO-0074 interim F1-F4) | backend | 0.3.0 | pass 2026-12-22 (lead PASS, rulings Q10-Q12; PM: base 0031bc1 fails 19+14, now OK; live on QA scratch: 3 alerts pm_sent=true, @mesh_stall set); commit WO-0077; follow-up: record Sent.error in work_dispatch (QA sent=False, cause unknown) |
+| WO-0077 | commit WO-0076 (liveness rework) + WO-0074 interim report + PM docs; no version bump | ship | 0.3.0 | ordered 2026-12-22 |
 | WO-0029 | Local checkpoint commit of batch M so far (WO-0022, WO-0027, specs, DEC-0015), NO push | ship | WO-0022, WO-0027 | pass (0501f50 local, not pushed; PM-verified) | — |
 
 Parallel batch 1 = WO-0001 / WO-0002 / WO-0003 (read-only reviews, disjoint report files).

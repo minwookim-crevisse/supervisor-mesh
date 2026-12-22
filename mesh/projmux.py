@@ -72,6 +72,7 @@ class Sent:
     delivered: bool
     code: int | None
     reason: str | None = None  # the receipt's reason token for a non-delivered send (never projmux's other output)
+    error: str | None = None  # WO-0076 F3: a fixed class (SEND_ERRORS) for a non-delivered send, never projmux's text
 
 
 _REASON = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -98,6 +99,44 @@ def receipt_reason(out: str, message_ref: str) -> str | None:
     return None
 
 
+# WO-0076 F3: the fixed classes of a non-delivered `agent message send`. The receipt states projmux prints
+# (`<ref>\t<state>\t<reason>`; its help: "exits nonzero after printing a failed, refused, expired, or stale receipt"),
+# the source refusal it prints with no receipt outside a managed pane, and no answer at all (timeout, not started).
+SEND_ERRORS = ("source_unavailable", "refused", "expired", "stale", "failed", "unavailable")
+_RECEIPT_STATES = ("failed", "refused", "expired", "stale")
+_SOURCE_UNAVAILABLE = "source authority unavailable"
+
+
+def send_error(r: runner.Result, message_ref: str) -> str | None:
+    """None for a delivered send, else one of SEND_ERRORS (nothing of projmux's text is kept)."""
+    if r.ok:
+        return None
+    if r.code is None:
+        return "unavailable"
+    for line in r.out.splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 2 and fields[0] == message_ref and fields[1] in _RECEIPT_STATES:
+            return fields[1]
+    if _SOURCE_UNAVAILABLE in r.err or _SOURCE_UNAVAILABLE in r.out:
+        return "source_unavailable"
+    return "failed"
+
+
+def send_argv(target_uid: str, source_uid: str | None, text: str, message_ref: str) -> list[str]:
+    """The arguments after `projmux` of one `agent message send` (no shell: the text is one argv element)."""
+    args = ["agent", "message", "send", f"uid:{target_uid}"]
+    if source_uid:
+        args += ["--source", f"uid:{source_uid}"]
+    return [*args, "--message-ref", message_ref, "--", text]
+
+
+def projmux_socket(env: Mapping[str, str]) -> str:
+    """WO-0076 F2: the path of projmux's tmux server, by tmux's own rule for `-L projmux` ($TMUX_TMPDIR or /tmp, then
+    tmux-<uid>/projmux)."""
+    base = (env.get("TMUX_TMPDIR") or "/tmp").rstrip("/") or "/"
+    return f"{base}/tmux-{os.getuid()}/projmux"
+
+
 def _real(path: str | os.PathLike) -> str:
     return os.path.realpath(path)
 
@@ -116,8 +155,13 @@ class Projmux:
         self.env = dict(env) if env is not None else None
         self.exe = exe
 
-    def _run(self, *args: str) -> runner.Result:
-        return runner.run([self.exe, *args], timeout=TIMEOUT_S, env=self.env)
+    def _run(self, *args: str, socket: str | None = None) -> runner.Result:
+        """`socket` (WO-0076 F2): `attention` reads the tmux server from TMUX only, so outside a pane (a systemd timer)
+        that one call gets TMUX naming projmux's server; no other call is given one."""
+        env = self.env
+        if socket is not None:
+            env = {**(os.environ if env is None else env), "TMUX": f"{socket},0,0"}
+        return runner.run([self.exe, *args], timeout=TIMEOUT_S, env=env)
 
     def _items(self, *args: str) -> list[dict]:
         r = self._run(*args)
@@ -219,10 +263,10 @@ class Projmux:
         claude = _obj(_obj(_obj(data, "status"), "sessionRef"), "claude")
         return _str(claude.get("sessionId")) or None, _str(claude.get("transcriptPath")) or None
 
-    def attention_flags(self) -> dict[str, str]:
+    def attention_flags(self, socket: str | None = None) -> dict[str, str]:
         """D143 (PM ruling Q4): tmux pane id -> its attention_state ("" = not flagged), from `attention list --json
         --all` (read-only; `--all`: every live pane, not only the current session's). ProjmuxUnavailable on failure."""
-        r = self._run("attention", "list", "--json", "--all")
+        r = self._run("attention", "list", "--json", "--all", socket=socket)
         if not r.ok:
             raise ProjmuxUnavailable(f"projmux attention list failed (exit {r.code})")
         try:
@@ -233,19 +277,17 @@ class Projmux:
             raise ProjmuxUnavailable("projmux attention list: not a list")
         return {_str(x.get("pane")): _str(x.get("attention_state")) for x in data if isinstance(x, dict)}
 
-    def attention_toggle(self, pane: str) -> bool:
+    def attention_toggle(self, pane: str, socket: str | None = None) -> bool:
         """D143 W4: flag a pane the caller found unflagged (a toggle on a flagged pane would unflag it). There is no
         clear: the watch never takes a flag away."""
-        return self._run("attention", "toggle", pane).ok
+        return self._run("attention", "toggle", pane, socket=socket).ok
 
     def send(self, target_uid: str, source_uid: str | None, text: str, message_ref: str) -> Sent:
         """argv only (no shell, so backticks and `$` in the text are inert). A non-zero exit is a non-delivered
         receipt (failed, refused, expired or stale)."""
-        args = ["agent", "message", "send", f"uid:{target_uid}"]
-        if source_uid:
-            args += ["--source", f"uid:{source_uid}"]
-        r = self._run(*args, "--message-ref", message_ref, "--", text)
-        return Sent(r.ok, r.code, None if r.ok else receipt_reason(r.out, message_ref))
+        r = self._run(*send_argv(target_uid, source_uid, text, message_ref))
+        reason = None if r.ok else receipt_reason(r.out, message_ref)
+        return Sent(r.ok, r.code, reason, send_error(r, message_ref))
 
 
 def instant(stamp: str | None) -> float | None:

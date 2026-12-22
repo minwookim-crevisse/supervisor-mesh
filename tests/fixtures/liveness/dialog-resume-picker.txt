@@ -1,0 +1,16 @@
+  The example task is done and nothing else was changed.               
+  Waiting for further instructions.                                    
+
+✻ Worked for 56s · done 1:05 PM
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Resume session (1 of 3)                                                
+
+  ⌕ type to search
+    demo          
+
+  ❯ Example session title
+    1 minute ago · main · 752.1KB                                    
+
+  space to preview · enter to resume · ctrl+a to show all projects ·
+  ctrl+b to only show current branch · ctrl+r to rename · ctrl+e to 
+  archive · esc to close                                               

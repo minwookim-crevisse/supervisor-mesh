@@ -3,7 +3,8 @@
 W1/W6/W7, a pure core over facts (no projmux, tmux, filesystem or clock; `gather` does the I/O):
   targets     the leads: every live non-pm role member and every role holding a non-terminal item (`view.lead_roles`),
               each with its running / verifying items minus `[liveness] held_items` (W6)
-  assess      one lead -> its row and, at most, one `liveness_seen` line (PM ruling Q1). LIVE when the transcript, a
+  assess      one lead -> its row and, at most, one `liveness_seen` line (PM ruling Q1; WO-0076 F1: whenever its
+              screen differs from the last recorded one, also while its files move). LIVE when the transcript, a
               subagent transcript or the screen moved within `stall_after_min`; STALLED when not and it holds an item;
               UNKNOWN when nothing moved and a probe failed (W7: never an alert, never a refusal)
   unknown_line, due_alerts, decide   the W7 `liveness_unknown` line of a pass and the alerts due (Q2 episodes, W7
@@ -29,7 +30,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from . import hints, pin, runner, tmux
+from . import hints, pin, projmux, runner, tmux
 from .model import ITEM_ID_PATTERN, ActionKind, Doc, InvalidArgs, Item, LivenessConfig, Phase
 from .projmux import Agent, Projmux, ProjmuxUnavailable, instant
 from .store import Store
@@ -42,8 +43,14 @@ BOTTOM = 15  # with no box on screen, a limit line counts only in this many bott
 SPEND_RE = re.compile(r"spend limit", re.I)
 USAGE_RE = re.compile(r"Usage limit reached|limit resets|Continuing automatically|set to continue automatically|"
                       r"Automatic continue stopped|send a prompt to continue|/usage-credits", re.I)  # fmt: skip
-NAMED_DIALOGS = (*tmux.DIALOGS, ("resume", re.compile(r"Resume from summary|Resume full session")))
-SELECT_RE = re.compile(r"Enter to (?:select|confirm)")
+# WO-0076 F4: the 2.1.354 `/resume` session picker (real capture, lowercase footer); its fixed forms, any case
+PICKER_RE = re.compile(r"enter to resume|esc to close|Resume session \(|type to search", re.I)
+NAMED_DIALOGS = (*tmux.DIALOGS, ("resume", re.compile(r"Resume from summary|Resume full session")),
+                 ("resume_picker", PICKER_RE))  # fmt: skip
+SELECT_RE = re.compile(r"Enter to (?:select|confirm)", re.I)  # WO-0076 B: 2.1.354 writes "enter to select"
+# WO-0076 A: an input box holding a multi-line draft scrolled past its first line: the top rule carries `↑ N more` (and
+# no `❯` line is on screen). Local to the watch: tmux.RULE_RE / _box_span stay pane_command's.
+DRAFT_TOP_RE = re.compile(r"^\s*─{3} ↑ \d+ more ─{3,}\s*$")
 ABOVE = 12  # Q7: non-empty lines above the box searched for a system limit entry, within the latest turn
 ABOVE_STOP_RE = re.compile(r"^\s*[❯>] \S|^\s*✻ \S.* for \d|^\s*[─━╭╰]{8,}")  # a prompt echo, a done line, a rule
 SYSTEM_LIMITS = (  # Q7: the exact system-entry forms (WO-0060 capture); a model reply in prose never matches
@@ -93,8 +100,42 @@ def _system_limit_above(lines: list[str], top: int) -> tuple[str, str] | None:
     return None
 
 
+def _draft_span(lines: list[str]) -> tuple[int, int] | None:
+    """(top, bottom) of a draft box (WO-0076 A): a plain bottom rule within the bottom tmux.BOX_TAIL non-empty lines,
+    a `↑ N more` top rule at most 8 lines above it with text between, and no menu or dialog under it."""
+    seen = 0
+    for i in range(len(lines) - 1, 0, -1):
+        if seen > tmux.BOX_TAIL:
+            return None
+        if tmux.RULE_RE.match(lines[i]):
+            j = next((j for j in range(i - 1, max(i - 9, -1), -1) if DRAFT_TOP_RE.match(lines[j])), None)
+            if j is not None and j < i - 1:
+                below = "\n".join(lines[i + 1 :])
+                if tmux.MENU_RE.search(below) or any(rx.search(below) for _, rx in NAMED_DIALOGS):
+                    return None
+                return j, i
+        if lines[i].strip():
+            seen += 1
+    return None
+
+
+def _lines(screen: str) -> list[str]:
+    return tmux._ESCAPE.sub("", screen).rstrip("\n").split("\n")[-60:]
+
+
+def draft(screen: str | None) -> bool:
+    """WO-0076 A: the input box holds an unsent draft (the `↑ N more` box). Never read as an empty box."""
+    if screen is None:
+        return False
+    lines = _lines(screen)
+    return tmux._box_span(lines) is None and _draft_span(lines) is not None
+
+
 def _screen_cause(lines: list[str]) -> tuple[str, str | None]:
-    span = tmux._box_span(lines)
+    span, drafted = tmux._box_span(lines), False
+    if span is None:
+        span = _draft_span(lines)
+        drafted = span is not None
     if span is not None:
         limit = _limit(lines[span[1] + 1 :]) or _system_limit_above(lines, span[0])  # the footer, or Q7 entries
         if limit:
@@ -102,6 +143,8 @@ def _screen_cause(lines: list[str]) -> tuple[str, str | None]:
         busy = next((x for x in lines[-15:] if tmux.BUSY_RE.search(x)), None)
         if busy is not None:  # a running turn that moves nothing: a hung tool or turn, not an idle prompt
             return "unknown", redact(busy)
+        if drafted:  # the matched line is the rule (`─── ↑ 1 more ───`), never the draft text
+            return "idle_prompt", redact(re.sub(r"─{4,}", "───", lines[span[0]]))
         return "idle_prompt", redact(lines[span[0] + 1])
     for _, rx in NAMED_DIALOGS:
         hit = next((x for x in lines if rx.search(x)), None)
@@ -126,8 +169,7 @@ def cause(screen: str | None, *, pane_alive: bool = True, no_session: bool = Fal
     `unknown`."""
     if screen is None or not pane_alive:
         return "pane_dead", None
-    lines = tmux._ESCAPE.sub("", screen).rstrip("\n").split("\n")[-60:]
-    label, line = _screen_cause(lines)
+    label, line = _screen_cause(_lines(screen))
     if no_session and label in ("idle_prompt", "unknown"):
         return "no_session", None
     return label, line
@@ -226,15 +268,17 @@ def _screen_ref(history: Sequence[dict], uid: str | None) -> tuple[str | None, d
 
 def _row(f: LeadFacts, state: str, since=None, last=None, label=(None, None), baseline=False) -> dict:
     """`screen_baseline` (PM ruling Q8): the state rests on a first-seen screen (live only because the watch had no
-    line to compare that screen with)."""
+    line to compare that screen with). `draft` (WO-0076 A): the input box holds an unsent draft."""
     return {"role": f.role, "uid": f.uid, "state": state, "since": since, "last_activity": last, "cause": label[0],
-            "cause_line": label[1], "item_ids": list(f.item_ids), "screen_baseline": baseline}  # fmt: skip
+            "cause_line": label[1], "item_ids": list(f.item_ids), "screen_baseline": baseline,
+            "draft": draft(f.screen)}  # fmt: skip
 
 
 def assess(f: LeadFacts, history: Sequence[dict], now_s: float, cfg: LivenessConfig) -> tuple[dict, dict | None]:
-    """One lead's row and at most one liveness_seen line (Q1: only for a lead with an item whose files are quiet, and
-    only when its screen differs from the reference). A first sight of a screen (nothing to compare with) counts as a
-    change: a lead is never stalled on a screen the watch has not seen before."""
+    """One lead's row and at most one liveness_seen line: for a lead with an item, when its screen differs from the
+    reference (Q1), whether or not its files move (WO-0076 F1: so the quiet time of a lead that just finished a turn
+    runs from the last real change, not from the first quiet pass). A first sight of a screen (nothing to compare
+    with) counts as a change: a lead is never stalled on a screen the watch has not seen before."""
     if f.present is False:
         return _row(f, "absent"), None
     if f.present is None:
@@ -251,8 +295,7 @@ def assess(f: LeadFacts, history: Sequence[dict], now_s: float, cfg: LivenessCon
         first_sight = ref is None
         if ref != h:
             screen_at = now_s
-            if not files_moved:
-                line = {"type": SEEN, "lead_uid": f.uid, "item_ids": list(f.item_ids), "sha256": h, "at": iso(now_s)}
+            line = {"type": SEEN, "lead_uid": f.uid, "item_ids": list(f.item_ids), "sha256": h, "at": iso(now_s)}
         else:
             screen_at = instant(seen_at.get(h))  # None when only an alert carries this hash
     signals = files + ([screen_at] if screen_at is not None else [])
@@ -322,6 +365,20 @@ class Pass:
     rows: tuple[dict, ...]
     lines: tuple[dict, ...]  # the events lines this pass would append (only `--once` writes them)
     due: tuple[dict, ...]
+    clears: tuple[tuple[str, str], ...] = ()  # WO-0076 Q11: (lead uid, tmux pane) whose @mesh_stall marker to unset
+
+
+def marker_pending(history: Sequence[dict], uid: str | None) -> bool:
+    """Q11: the lead's latest alert set the @mesh_stall marker and no liveness_seen line since records it cleared."""
+    pending = False
+    for line in history:
+        if line.get("lead_uid") != uid:
+            continue
+        if line.get("type") == ALERT and line.get("marker"):
+            pending = True
+        elif line.get("type") == SEEN and line.get("marker_cleared"):
+            pending = False
+    return pending
 
 
 def decide(facts: Sequence[LeadFacts], history: Sequence[dict], now: str, cfg: LivenessConfig) -> Pass:
@@ -342,8 +399,10 @@ def decide(facts: Sequence[LeadFacts], history: Sequence[dict], now: str, cfg: L
     for d in due_alerts(rows, [*history, *lines], cfg):
         f, r = by_key[d["lead_uid"]]
         due.append({**d, "sha256": screen_sha256(f.screen) if f.screen is not None else None, "pane": f.pane,
-                    "cause_line": r["cause_line"]})  # fmt: skip
-    return Pass(tuple(rows), tuple(lines), tuple(due))
+                    "cause_line": r["cause_line"], "draft": r["draft"]})  # fmt: skip
+    clears = tuple((f.uid, f.pane) for f, r in zip(facts, rows)
+                   if r["state"] == "live" and f.uid and f.pane and marker_pending(history, f.uid))  # fmt: skip
+    return Pass(tuple(rows), tuple(lines), tuple(due), clears)
 
 
 
@@ -464,8 +523,10 @@ def message(d: Mapping) -> str:
     shown = ", ".join(items[:10]) + (f" (+{len(items) - 10} more)" if len(items) > 10 else "")
     what = "cannot be read by the watch" if d["kind"] == "watch_blind" else "is stalled"
     seen = f' (matched: "{d["cause_line"]}")' if d.get("cause_line") else ""
+    drafted = " An unsent draft is in its input box." if d.get("draft") else ""
     text = (
-        f"mesh liveness: lead {d['role']} ({d['lead_uid']}) {what} on {shown or 'no item'}; cause {d['cause']}{seen}. "
+        "From the mesh liveness watch (an automatic check, not the operator): "
+        f"lead {d['role']} ({d['lead_uid']}) {what} on {shown or 'no item'}; cause {d['cause']}{seen}.{drafted} "
         f"{hints.LIVENESS_RECOVERY.get(d['cause'], hints.LIVENESS_RECOVERY['unknown'])}. The operator recovers it; the "
         "watch never types into a pane. Rows: `.mesh/bin/mesh liveness --json`."
     )
@@ -501,29 +562,81 @@ def _slack(root: Path, env: Mapping[str, str], text: str, ref: str) -> bool:
         path.unlink(missing_ok=True)
 
 
-def _alert(root: Path, env: Mapping[str, str], doc: Doc, pmx: Projmux, d: Mapping, now: str, flags) -> dict:
+MARKER = "@mesh_stall"  # WO-0076 Q11: the watch's own pane option; projmux's and the operator's are never touched
+TOGGLE_FROM = ("",)  # Q12: toggle only an unflagged pane; "reply" is already visible (only @mesh_stall is set)
+# projmux's attention states are "", "busy" and "reply"; `attention toggle` sets "reply" (and a `✳ ` title) or, on a
+# pane whose title already starts with `✳`, clears it (projmux source, internal/app/attention.go). The flag is "reply".
+FLAGGED = "reply"
+PM_ERRORS = projmux.SEND_ERRORS
+
+
+def _marker(screens: tmux.Tmux, pane: str, value: str | None) -> bool:
+    """Set (value) or unset (None) the watch's @mesh_stall option of one pane; nothing else."""
+    args = ["set-option", "-p", "-t", pane, MARKER, value] if value else ["set-option", "-p", "-u", "-t", pane, MARKER]
+    try:
+        screens._run(*args)
+    except tmux.TmuxFailed:
+        return False
+    return True
+
+
+def _attention(pmx: Projmux, socket: str, pane: str | None, flags, failed_before: bool, line: dict) -> None:
+    """Q11/Q12: toggle projmux attention only from an empty state, read it back, record before / after."""
+    flagged = flags()
+    if flagged is None or not pane or pane not in flagged:  # Q4: the list failed (or no pane): never toggle blind
+        line["attention_skipped"] = True
+        return
+    before = flagged[pane]
+    if before not in TOGGLE_FROM:  # Q9/Q12: reply, busy or any other state: never toggled; the state is recorded
+        line["attention_skipped"] = before
+        return
+    if failed_before:  # Q11: a toggle that did not flag is not tried again in the same episode
+        line["attention_skipped"] = "failed_earlier"
+        return
+    toggled = pmx.attention_toggle(pane, socket=socket)
+    try:
+        after = pmx.attention_flags(socket=socket).get(pane)
+    except ProjmuxUnavailable:
+        after = None
+    if after is not None:
+        flagged[pane] = after
+    line.update(attention_before=before, attention_after=after)
+    if not toggled or after != FLAGGED:
+        line["attention_failed"] = True
+
+
+def _alert(root: Path, env: Mapping[str, str], doc: Doc, pmx: Projmux, screens: tmux.Tmux, d: Mapping, now: str,
+           flags, socket: str, earlier: Sequence[dict]) -> dict:  # fmt: skip
     """W4 (a)-(d) for one due alert; the returned stall_alert line records what happened."""
     line = {"type": ALERT, "lead_uid": d["lead_uid"], "role": d["role"], "item_ids": list(d["item_ids"]),
-            "cause": d["cause"], "sha256": d.get("sha256"), "at": now}  # fmt: skip
-    pane, flagged = d.get("pane"), flags()
-    if flagged is None or not pane:  # Q4: the list failed (or no pane): never toggle blind
-        line["attention_skipped"] = True
-    elif flagged.get(pane):  # Q9: already flagged ("busy", "reply", ...): never toggled; the state is recorded
-        line["attention_skipped"] = flagged[pane]
-    else:
-        if pmx.attention_toggle(pane):
-            flagged[pane] = "mesh"
-        else:
-            line["attention_failed"] = True
+            "cause": d["cause"], "sha256": d.get("sha256"), "episode": d.get("episode", ""), "at": now}  # fmt: skip
+    if d.get("draft"):
+        line["draft"] = True
+    pane = d.get("pane")
+    if pane:
+        line["marker"] = _marker(screens, pane, d["cause"])
+    failed_before = any(a.get("lead_uid") == d["lead_uid"] and a.get("episode") == line["episode"]
+                        and a.get("attention_failed") for a in earlier)  # fmt: skip
+    _attention(pmx, socket, pane, flags, failed_before, line)
     text, ref = message(d), message_ref(d)
     pm_uid = pin.pinned(doc)
     if pm_uid is None:
         line.update(pm_sent=False, pm_skipped="no_pinned_pm")
-    else:
-        line["pm_sent"] = pmx.send(pm_uid, None, text, ref).delivered  # no source: the timer is no agent
+    else:  # Q10: the pinned PM is the source and the target (a self-message): it delivers from outside any pane
+        sent = pmx.send(pm_uid, pm_uid, text, ref)
+        line["pm_sent"] = sent.delivered
+        if not sent.delivered:
+            line["pm_error"] = sent.error or "failed"
     if slack_ready(root):
         line["slack"] = "sent" if _slack(root, env, text, ref) else "failed"
     return line
+
+
+def pass_env(env: Mapping[str, str]) -> dict[str, str]:
+    """WO-0076 F2: the env of the pass's projmux and tmux calls, without the caller's pane (TMUX, TMUX_PANE,
+    projmux's PMX_INTERNAL_*): a pass reads the same from a pane as from the timer. `attention` alone gets TMUX back,
+    naming projmux's server (Projmux._run)."""
+    return {k: v for k, v in env.items() if k not in ("TMUX", "TMUX_PANE") and not k.startswith("PMX_INTERNAL_")}
 
 
 def once(root: str | Path, env: Mapping[str, str], now: str) -> dict:
@@ -536,23 +649,35 @@ def once(root: str | Path, env: Mapping[str, str], now: str) -> dict:
     if not st.initialized():
         return {"rows": 0, "lines": 0, "alerts": 0}
     doc = st.read().doc
-    pmx = Projmux(dict(env))
+    calls = pass_env(env)  # F2: the same calls from a pane and from the systemd timer
+    socket = projmux.projmux_socket(env)
+    pmx, screens = Projmux(calls), tmux.Tmux(calls)
     agents, live = live_agents(pmx, root)
-    p = decide(gather(doc, live, agents, pmx, tmux.Tmux(dict(env)), cfg), history(st.event_lines()), now, cfg)
-    for line in p.lines:
+    hist = history(st.event_lines())
+    p = decide(gather(doc, live, agents, pmx, screens, cfg), hist, now, cfg)
+    lines = [dict(x) for x in p.lines]
+    for uid, pane in p.clears:  # Q11: live again: only the watch's own marker goes; attention is never touched
+        ok = _marker(screens, pane, None)
+        for x in lines:
+            if x.get("type") == SEEN and x.get("lead_uid") == uid:
+                x["marker_cleared"] = ok
+    for line in lines:
         st.append_liveness(line)
     cache: list = []
 
     def flags():  # `attention list` at most once per pass, and only when an alert is due
         if not cache:
             try:
-                cache.append(pmx.attention_flags())
+                cache.append(pmx.attention_flags(socket=socket))
             except ProjmuxUnavailable:
                 cache.append(None)
         return cache[0]
 
+    earlier = [x for x in hist if x.get("type") == ALERT]
     for d in p.due:
-        st.append_liveness(_alert(root, env, doc, pmx, d, now, flags))
+        line = _alert(root, env, doc, pmx, screens, d, now, flags, socket, earlier)
+        st.append_liveness(line)
+        earlier.append(line)
     return {"rows": len(p.rows), "lines": len(p.lines), "alerts": len(p.due)}
 
 

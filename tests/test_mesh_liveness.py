@@ -9,11 +9,16 @@ Fixtures (tests/fixtures/liveness/), provenance:
 - from evidence (the repo verifier's fixtures, themselves reconstructed from redacted live captures, WO-0054):
   `usage-limit-footer.txt` (WO-0050 panes, the footer under the box), `limit-lines-above-box.txt` (WO-0060 PM pane),
   `old-limit-above-done-turn.txt` (the verifier's `usage-limit-after-liveness.txt`: limit lines, then a newer turn),
-  `idle-prompt.txt` (a turn-done screen), `dialog-menu.txt` (the plugin scope menu), `dialog-trust.txt` (the trust
-  dialog; the wrapped run-dir path replaced by a neutral one);
+  `idle-prompt.txt` (a turn-done screen), `dialog-trust.txt` (the trust dialog; the wrapped run-dir path replaced by
+  a neutral one);
+- real Claude Code 2.1.354 captures (WO-0074 / WO-0076, prose, titles and branch neutralised; rule, marker and footer
+  lines byte-exact): `dialog-resume-picker.txt` (the `/resume` session picker), `idle-draft-box.txt` (an unsent
+  multi-line draft: the top rule reads `─── ↑ 1 more ───` and no `❯` line is on screen), `dialog-menu.txt` (the
+  plugin scope menu with the lowercase 2.1.354 footer);
 - constructed: `spend-limit-footer.txt` (the spend-limit line of the WO-0060 capture moved into the footer),
   `usage-limit-in-place.txt` (the footer limit lines with no box), `dialog-permission.txt`, `dialog-resume.txt`
-  (wording not captured in this repo), `idle-reply-mentions-limit.txt`, `unknown-shell.txt`.
+  (the large-session resume prompt, a different dialog from the picker; wording not captured in this repo),
+  `idle-reply-mentions-limit.txt`, `unknown-shell.txt`.
 Redaction inputs that look like home paths, emails or tokens are built at run time (the scrub gate)."""
 
 import json
@@ -46,7 +51,9 @@ class LabelPerFixture(unittest.TestCase):
         ("dialog-trust.txt", "dialog", "Accessing workspace:"),
         ("dialog-permission.txt", "dialog", "Do you want to proceed?"),
         ("dialog-resume.txt", "dialog", "Resume from summary"),
-        ("dialog-menu.txt", "dialog", "Enter to select"),
+        ("dialog-menu.txt", "dialog", "enter to select"),  # WO-0076 B: refreshed, the 2.1.354 lowercase footer
+        ("dialog-resume-picker.txt", "dialog", "Resume session ("),  # WO-0076 F4
+        ("idle-draft-box.txt", "idle_prompt", "↑ 1 more"),  # WO-0076 A
         ("idle-prompt.txt", "idle_prompt", "❯"),
         ("unknown-shell.txt", "unknown", "dev@host"),
     )
@@ -264,9 +271,12 @@ class W1Signal(unittest.TestCase):
         self.assertEqual(row["state"], "live")
         self.assertEqual(line["sha256"], IDLE_HASH)
 
-    def test_moving_files_write_no_seen_line_even_when_the_screen_changed(self):
-        _, line = self.assess(facts(transcript_mtime=NOW_S - 60), [seen("0" * 64, 30 * MIN)])
-        self.assertIsNone(line)
+    def test_moving_files_still_record_a_changed_screen(self):  # WO-0076 F1 (was: no line while the files move)
+        row, line = self.assess(facts(transcript_mtime=NOW_S - 60), [seen("0" * 64, 30 * MIN)])
+        self.assertEqual(row["state"], "live")
+        self.assertEqual((line["sha256"], line["at"]), (IDLE_HASH, NOW))
+        _, line = self.assess(facts(transcript_mtime=NOW_S - 60), [seen(IDLE_HASH, 30 * MIN)])
+        self.assertIsNone(line)  # bounded: only a hash that differs from the lead's last recorded one
 
     def test_after_an_alert_the_screen_is_compared_with_the_alert_hash(self):
         history = [seen("0" * 64, 60 * MIN), alert(25 * MIN, sha=IDLE_HASH)]
@@ -287,13 +297,13 @@ class W1Signal(unittest.TestCase):
         row, line = self.assess(facts(uid=None, present=False))
         self.assertEqual(row, {"role": "backend", "uid": None, "state": "absent", "since": None, "last_activity": None,
                                "cause": None, "cause_line": None, "item_ids": ["WO-0001"],
-                               "screen_baseline": False})  # fmt: skip
+                               "screen_baseline": False, "draft": False})  # fmt: skip
         self.assertIsNone(line)
 
     def test_the_row_shape(self):
         row, _ = self.assess(facts(), [seen(IDLE_HASH, 30 * MIN)])
         self.assertEqual(list(row), ["role", "uid", "state", "since", "last_activity", "cause", "cause_line",
-                                     "item_ids", "screen_baseline"])  # fmt: skip
+                                     "item_ids", "screen_baseline", "draft"])  # fmt: skip
 
     def test_screen_baseline_marks_a_state_that_rests_on_a_first_seen_screen(self):
         row, _ = self.assess(facts())  # no line to compare with, files quiet: live only because of the first sight
@@ -670,12 +680,17 @@ class World:
         self.transcript = None
         self.fail = set()  # argv prefixes (space-joined) that exit 1
         self.sent = []
+        self.envs = []  # (argv, env) of every call
+        self.options = {}  # tmux pane -> {user option: value}
+        self.toggle_to = "source"  # "source": projmux's rule (reply -> "", else -> reply); None: no change
+        self.send_result = None  # a scripted Result for `agent message send`
 
     def run(self, argv, timeout=None, cwd=None, env=None):
         from mesh.runner import Result
 
         argv = list(argv)
         self.argv.append(argv)
+        self.envs.append((argv, dict(env or {})))
         joined = " ".join(argv)
         if any(joined.startswith(f) for f in self.fail):
             return Result(1, "", "scripted failure")
@@ -694,16 +709,32 @@ class World:
             if args[:2] == ["describe", "agent"]:
                 ref = {"sessionId": "s1", "transcriptPath": str(self.transcript)} if self.transcript else {}
                 return Result(0, json.dumps({"status": {"sessionRef": {"claude": ref}}}))
+            if args[0] == "attention" and not (env or {}).get("TMUX", "").startswith(SOCKET + ","):
+                return Result(1, "", "error connecting to the default socket")  # QA WO-0074: no TMUX, no server
             if args[:2] == ["attention", "list"]:
                 return Result(0, json.dumps([{"pane": p, "attention_state": s} for p, s in self.flags.items()]))
             if args[:2] == ["attention", "toggle"]:
-                self.flags[args[2]] = "manual"
+                if self.toggle_to == "source":  # internal/app/attention.go: set "reply", or clear a flagged pane
+                    self.flags[args[2]] = "" if self.flags.get(args[2]) == "reply" else "reply"
+                elif self.toggle_to is not None:
+                    self.flags[args[2]] = self.toggle_to
                 return Result(0, "")
             if args[:3] == ["agent", "message", "send"]:
                 self.sent.append(args)
+                if self.send_result is not None:  # "{ref}" in a scripted receipt stands for this send's ref
+                    r, ref = self.send_result, args[args.index("--message-ref") + 1]
+                    return Result(r.code, r.out.replace("{ref}", ref), r.err, timed_out=r.timed_out)
                 return Result(0, f"{args[args.index('--message-ref') + 1]}\tdelivered")
         if tool == "tmux" and "capture-pane" in args:
             return Result(0, self.screen)
+        if tool == "tmux" and args[:3] == ["-L", "projmux", "set-option"]:
+            opts = args[3:]
+            pane = opts[opts.index("-t") + 1]
+            if "-u" in opts:
+                self.options.get(pane, {}).pop(opts[-1], None)
+            else:
+                self.options.setdefault(pane, {})[opts[-2]] = opts[-1]
+            return Result(0, "")
         if tool.startswith("python") and args[:2] == ["scripts/slack/slack_bridge.py", "send"]:
             self.slack_text = Path(cwd, args[2]).read_text(encoding="utf-8")
             self.slack_mode = oct(Path(cwd, args[2]).stat().st_mode & 0o777)
@@ -715,7 +746,9 @@ ALLOWED = (
     ("projmux", "get", "agents"), ("projmux", "get", "panes"), ("projmux", "describe", "agent"),
     ("projmux", "attention", "list"), ("projmux", "attention", "toggle"), ("projmux", "agent", "message", "send"),
     ("tmux", "-L", "projmux", "capture-pane"), ("python3", "scripts/slack/slack_bridge.py", "send"),
+    ("tmux", "-L", "projmux", "set-option", "-p"),  # WO-0076 Q11: the watch's own @mesh_stall marker, nothing else
 )  # fmt: skip
+SOCKET = f"/tmp/tmux-{os.getuid()}/projmux"  # tmux's own rule for `-L projmux` (no TMUX_TMPDIR set)
 FORBIDDEN_WORDS = ("send-keys", "resume", "relaunch", "clear", "approve", "turn", "kill", "respawn")
 
 
@@ -771,15 +804,15 @@ class W4Alert(OnceCase):
         self.assertEqual(line["sha256"], liveness.screen_sha256(self.world.screen))
         self.assertNotIn("attention_skipped", line)
         self.assertNotIn("slack", line)  # not set up
-        self.assertEqual(self.world.flags["%5"], "manual")  # toggled once
+        self.assertEqual(self.world.flags["%5"], "reply")  # toggled once: projmux's flag is "reply"
         [msg] = self.world.sent
         self.assertEqual(msg[3], "uid:pm-uid")
-        self.assertNotIn("--source", msg)  # the timer has no agent identity
+        self.assertEqual(msg[msg.index("--source") + 1], "uid:pm-uid")  # WO-0076 F3 / Q10: a self-message
         ref = msg[msg.index("--message-ref") + 1]
         text = msg[msg.index("--") + 1]
         self.assertTrue(ref.startswith("mesh-liveness-"))
         self.assertLess(len(text.encode("utf-8")), 1024)
-        for want in ("backend", "be-uid", "WO-0001", "usage_limit", "operator"):
+        for want in ("backend", "be-uid", "WO-0001", "usage_limit", "operator", "mesh liveness watch"):
             self.assertIn(want, text)
         self.assertNotIn("/" + "home" + "/", text)
 
@@ -800,10 +833,10 @@ class W4Alert(OnceCase):
         self.assertEqual(len(set(refs)), 2)
 
     def test_an_already_flagged_pane_is_not_toggled_and_clear_is_never_called(self):
-        self.world.flags["%5"] = "reply"
+        self.world.flags["%5"] = "busy"  # Q11: 'reply' is toggled now; busy or an operator flag never is
         self.stall()
-        self.assertEqual(self.world.flags["%5"], "reply")
-        self.assertEqual(self.alerts()[0]["attention_skipped"], "reply")  # ruling Q9: the state, not toggled
+        self.assertEqual(self.world.flags["%5"], "busy")
+        self.assertEqual(self.alerts()[0]["attention_skipped"], "busy")  # ruling Q9: the state, not toggled
         self.assertTrue(self.alerts()[0]["pm_sent"])
         self.assertFalse([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]])
         self.assertFalse([a for a in self.world.argv if "clear" in a])
@@ -895,6 +928,9 @@ class W5OnceHoldsNoState(OnceCase):
             seen_prefixes.add(match)
             for word in FORBIDDEN_WORDS:
                 self.assertFalse(any(word in x for x in names[:4]), argv)
+            if "set-option" in names:
+                self.assertEqual(names[-2:] if "-u" not in names else names[-1:],
+                                 ["@mesh_stall", names[-1]] if "-u" not in names else ["@mesh_stall"])  # fmt: skip
         self.assertEqual(seen_prefixes, set(ALLOWED))  # the test exercised every allowed call
 
     def test_the_cli_once_prints_a_summary_and_exits_0(self):
@@ -1192,6 +1228,230 @@ class W8SearchPath(W8Case):
         with mock.patch.object(liveness, "TEMP_ROOTS", ("/var/tmpx",)):
             with self.assertRaises(liveness.LivenessRefused):
                 liveness.check_tool_dir("/var/tmpx/claude-1000/bin")
+
+
+
+# ================================================================ WO-0076: the rework after QA's live run (WO-0074)
+class F1JustFinishedTurn(unittest.TestCase):
+    """QA: a lead that had just finished a turn (transcript fresh, screen settled) alerted at about 2N, because no
+    liveness_seen line was written while the transcript was fresh and the first quiet pass took the screen as a
+    first sight. Passes every 2 min, N = 5."""
+
+    def test_the_stall_fires_at_the_last_real_change_plus_n_plus_at_most_one_pass(self):
+        cfg = LivenessConfig(stall_after_min=5)
+        t0 = NOW_S - 60 * MIN  # the turn ends: the last transcript write, the screen settles
+        hist: list[dict] = []
+        fired = None
+        seen_lines = 0
+        for k in range(10):
+            now = t0 + (1 + 2 * k) * MIN  # the first pass 1 min after the turn, then every 2 min
+            p = liveness.decide([facts(transcript_mtime=t0)], hist, liveness.iso(now), cfg)
+            mine = [x for x in p.lines if x.get("type") == "liveness_seen"]
+            self.assertLessEqual(len(mine), 1)  # one line per lead per pass, at most
+            seen_lines += len(mine)
+            hist.extend(p.lines)
+            if p.due and fired is None:
+                fired = now
+                hist.extend({"type": "stall_alert", "lead_uid": "be-uid", "item_ids": d["item_ids"],
+                             "cause": d["cause"], "sha256": d["sha256"], "at": liveness.iso(now)} for d in p.due)
+        self.assertIsNotNone(fired)
+        self.assertLessEqual(fired - t0, 5 * MIN + 2 * MIN)  # last real change + N + one pass
+        self.assertEqual(seen_lines, 1)  # the settled screen is recorded once, on the first (fresh) pass
+
+    def test_a_changing_screen_while_the_files_are_fresh_is_recorded_each_time_it_changes(self):
+        a, b = fixture("idle-prompt.txt"), fixture("dialog-trust.txt")
+        hist: list[dict] = []
+        for k, screen in enumerate((a, a, b, b, a)):
+            now = NOW_S + k * 2 * MIN
+            p = liveness.decide([facts(transcript_mtime=now - 30, screen=screen)], hist, liveness.iso(now), CFG)
+            hist.extend(p.lines)
+        self.assertEqual([x["sha256"] for x in hist], [liveness.screen_sha256(s) for s in (a, b, a)])
+
+
+class F4AndDraft(unittest.TestCase):
+    def test_the_picker_footer_forms_match_case_insensitively(self):
+        base = fixture("dialog-resume-picker.txt")
+        for old, new in (("enter to resume", "Enter To Resume"), ("esc to close", "ESC TO CLOSE")):
+            with self.subTest(new):
+                self.assertEqual(liveness.cause(base.replace(old, new))[0], "dialog")
+        for form in ("  Resume Session (2 of 9)", "  ⌕ Type to search", "  enter to resume", "  esc to close"):
+            with self.subTest(form):
+                self.assertEqual(liveness.cause("some output\n\n" + form + "\n")[0], "dialog")
+
+    def test_the_lowercase_menu_footer_is_a_dialog(self):
+        self.assertEqual(liveness.cause("  ❯ Install for you\n    Not now\n\n  enter to select · esc to go back\n")[0],
+                         "dialog")  # fmt: skip
+
+    def test_a_draft_box_is_idle_prompt_with_the_draft_flag_never_empty(self):
+        screen = fixture("idle-draft-box.txt")
+        self.assertTrue(liveness.draft(screen))
+        for name in ("idle-prompt.txt", "dialog-resume-picker.txt", "usage-limit-footer.txt", "unknown-shell.txt"):
+            self.assertFalse(liveness.draft(fixture(name)), name)
+        row, _ = liveness.assess(facts(screen=screen), [seen(liveness.screen_sha256(screen), 30 * MIN)], NOW_S, CFG)
+        self.assertEqual((row["state"], row["cause"], row["draft"]), ("stalled", "idle_prompt", True))
+        self.assertNotIn("unsent example draft", row["cause_line"])  # the matched line is the rule, not the draft
+
+    def test_a_limit_footer_under_a_draft_box_still_wins(self):
+        screen = fixture("idle-draft-box.txt").replace("⏵⏵ auto mode on (shift+tab to cycle)",
+                                                       "Usage limit reached · resets 3pm")  # fmt: skip
+        self.assertEqual(liveness.cause(screen)[0], "usage_limit")
+
+    def test_pane_command_classify_is_unchanged_on_the_new_fixtures(self):
+        from mesh import tmux
+
+        self.assertEqual(tmux.RULE_RE.pattern, r"^\s*[─━╭╰]{8,}")  # shared with pane_command: not widened
+        self.assertIsNone(tmux._box_span(fixture("idle-draft-box.txt").split("\n")))
+
+
+class F3PmMessage(OnceCase):
+    def test_the_exact_send_argv(self):  # Q12: the argv the lead probes live
+        from mesh import projmux
+
+        self.assertEqual(projmux.send_argv("pm-uid", "pm-uid", "TEXT", "mesh-liveness-0123456789abcdef"),
+                         ["agent", "message", "send", "uid:pm-uid", "--source", "uid:pm-uid",
+                          "--message-ref", "mesh-liveness-0123456789abcdef", "--", "TEXT"])  # fmt: skip
+        self.stall()
+        [argv] = [a for a in self.world.argv if a[1:4] == ["agent", "message", "send"]]
+        text, ref = argv[-1], argv[argv.index("--message-ref") + 1]
+        self.assertEqual(argv, ["projmux", *projmux.send_argv("pm-uid", "pm-uid", text, ref)])
+
+    def test_a_failed_send_records_a_fixed_error_class_never_text(self):
+        from mesh.runner import Result
+
+        cases = (
+            (Result(1, "", "agent message send: source authority unavailable: not inside a managed Agent Pane"),
+             "source_unavailable"),
+            (Result(1, "{ref}\trefused\ttarget-busy\t"), "refused"),
+            (Result(1, "{ref}\texpired\tturn-ended\t"), "expired"),
+            (Result(1, "{ref}\tstale\troute-stale\t"), "stale"),
+            (Result(1, "{ref}\tfailed\twrite-error\t"), "failed"),
+            (Result(None, "", "", timed_out=True), "unavailable"),
+            (Result(1, "", "something else entirely"), "failed"),
+        )  # fmt: skip
+        for res, want in cases:
+            with self.subTest(want):
+                self.tearDown()
+                self.setUp()
+                self.world.send_result = res
+                self.stall()
+                [line] = self.alerts()
+                self.assertEqual((line["pm_sent"], line["pm_error"]), (False, want))
+                self.assertIn(line["pm_error"], liveness.PM_ERRORS)
+
+    def test_a_delivered_message_has_no_error(self):
+        self.stall()
+        self.assertNotIn("pm_error", self.alerts()[0])
+
+    def test_the_message_is_a_coordination_envelope_never_an_operator_event(self):
+        """Q10: projmux delivers a peer message into the PM pane as a coordination envelope; the PM-pane hook's
+        operator_prompt (the gate of cli.record_event / pin.hook_decision) never records it."""
+        from mesh import cli
+
+        self.stall()
+        text = self.world.sent[0][self.world.sent[0].index("--") + 1]
+        envelope = {"kind": "projmux-coordination", "from": "uid:pm-uid", "source": "claimed", "body": text}
+        for prompt in (json.dumps(envelope), json.dumps(envelope, indent=2)):
+            payload = {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "prompt": prompt}
+            self.assertIsNone(cli.operator_prompt(payload))
+
+
+class F2NoTmuxAndMarker(OnceCase):
+    def setUp(self):
+        super().setUp()
+        self.env = {**self.env, "TMUX": "/tmp/tmux-0/default,1,2", "TMUX_PANE": "%9",
+                    "PMX_INTERNAL_ACTIVATION_PANE_UID": "p-x"}  # fmt: skip
+
+    def projmux_envs(self):
+        return [(a, e) for a, e in self.world.envs if Path(a[0]).name == "projmux"]
+
+    def test_no_projmux_call_relies_on_the_callers_tmux_and_attention_names_the_projmux_socket(self):
+        self.stall()
+        for argv, env in self.projmux_envs():
+            self.assertNotIn("TMUX_PANE", env, argv)
+            self.assertFalse([k for k in env if k.startswith("PMX_INTERNAL_")], argv)
+            if argv[1] == "attention":
+                self.assertEqual(env["TMUX"], SOCKET + ",0,0", argv)
+            else:
+                self.assertNotIn("TMUX", env, argv)
+        self.assertEqual(self.alerts()[0]["attention_after"], "reply")
+
+    def test_the_socket_follows_tmux_tmpdir(self):
+        from mesh import projmux
+
+        self.assertEqual(projmux.projmux_socket({"TMUX_TMPDIR": "/run/user/7/"}),
+                         f"/run/user/7/tmux-{os.getuid()}/projmux")  # fmt: skip
+        self.assertEqual(projmux.projmux_socket({}), SOCKET)
+
+    def test_the_marker_is_set_on_alert_and_only_it_is_cleared_when_live_again(self):
+        self.world.options["%5"] = {"@projmux_attention_state": "x", "@other": "y"}
+        self.stall()
+        self.assertEqual(self.world.options["%5"]["@mesh_stall"], "usage_limit")
+        self.assertTrue(self.alerts()[0]["marker"])
+        toggles = len([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]])
+        self.age(-10)  # the transcript moves: live again
+        self.world.screen = fixture("idle-prompt.txt")
+        self.once(liveness.iso(NOW_S + 10 * MIN + 60))
+        self.assertNotIn("@mesh_stall", self.world.options["%5"])
+        self.assertEqual(self.world.options["%5"], {"@projmux_attention_state": "x", "@other": "y"})
+        self.assertEqual(len([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]]), toggles)
+        cleared = [x for x in self.store.event_lines() if x.get("marker_cleared")]
+        self.assertEqual(len(cleared), 1)
+        unsets = len([a for a in self.world.argv if "-u" in a])
+        self.once(liveness.iso(NOW_S + 12 * MIN + 60))  # already cleared: no second unset
+        self.assertEqual(len([a for a in self.world.argv if "-u" in a]), unsets)
+
+    def test_only_empty_is_toggled_and_read_back_and_reply_is_skipped_with_the_marker_set(self):
+        # Q12: toggle only from "" (projmux sets "reply"); "reply" is already visible: skipped, @mesh_stall still set
+        self.world.flags["%5"] = ""
+        self.stall()
+        [line] = self.alerts()
+        self.assertEqual((line["attention_before"], line["attention_after"]), ("", "reply"))
+        self.assertNotIn("attention_failed", line)
+        self.assertEqual(len([a for a in self.world.argv if a[1:3] == ["attention", "list"]]), 2)  # read, read back
+        self.tearDown()
+        self.setUp()
+        self.world.flags["%5"] = "reply"
+        self.stall()
+        [line] = self.alerts()
+        self.assertEqual(line["attention_skipped"], "reply")
+        self.assertNotIn("attention_before", line)
+        self.assertEqual(self.world.flags["%5"], "reply")  # never toggled: projmux would clear it
+        self.assertFalse([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]])
+        self.assertTrue(line["marker"])
+        self.assertEqual(self.world.options["%5"]["@mesh_stall"], "usage_limit")
+
+    def test_a_read_back_that_is_not_flagged_is_attention_failed_and_never_retoggled_in_the_episode(self):
+        from test_mesh_state import contract, item_in
+
+        self.world.flags["%5"] = ""
+        self.world.toggle_to = None  # the toggle changes nothing
+        self.stall()
+        [line] = self.alerts()
+        self.assertTrue(line["attention_failed"])
+        self.assertEqual((line["attention_before"], line["attention_after"]), ("", ""))
+        with self.store.locked() as txn:  # a second item of the same lead joins the same episode
+            from dataclasses import replace
+
+            items = dict(txn.doc.items)
+            items["WO-0002"] = item_in(Phase.RUNNING, "WO-0002", contract=contract(role="backend"))
+            txn.commit(replace(txn.doc, items=items))
+        self.once(liveness.iso(NOW_S + 120))
+        second = self.alerts()[1]
+        self.assertEqual(second["item_ids"], ["WO-0002"])
+        self.assertEqual(second["attention_skipped"], "failed_earlier")
+        self.assertEqual(len([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]]), 1)
+
+    def test_an_operator_flagged_pane_is_untouched(self):
+        self.world.flags["%5"] = "operator-state"  # any state but "" / reply (projmux has busy; see the hand-back)
+        before = dict(self.world.flags)
+        self.stall()
+        self.assertEqual(self.world.flags, before)
+        self.assertFalse([a for a in self.world.argv if a[1:3] == ["attention", "toggle"]])
+        self.assertEqual(self.alerts()[0]["attention_skipped"], "operator-state")
+        for argv in self.world.argv:
+            if "set-option" in argv:
+                self.assertIn("@mesh_stall", argv)
+                self.assertFalse([x for x in argv if x.startswith("@projmux")])
 
 
 if __name__ == "__main__":

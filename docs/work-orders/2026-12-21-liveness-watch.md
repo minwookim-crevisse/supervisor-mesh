@@ -16,8 +16,18 @@
 5. W5 `--once` holds no state beyond events lines; W8 `mesh liveness install|uninstall` prints the units first, installs only after an explicit confirm flag the operator passes, refuses where systemd is absent, and the PM can never run it (operator_only hint; the MCP tools never call it).
 **DoD (captured):** RED then GREEN per slice; `make check` exit 0 with the tail; ruff 0; scrub 0; `git diff --stat`; the unit files printed by `install --dry-run` for a scratch project; lead review of every file. No live install on this host in this order (qa does the live check in WO-0074). Load rule for test_mesh_d121/d122 as before.
 
-## WO-0074 - live check of WO-0071 (role: qa) - depends: WO-0071 committed
-Scratch project from the committed tree: one lead made idle with an item `running`, one left on a dialog, one live; operator installs the timer in the scratch project only (one operator step through the PM); alert within 20 + 2 minutes for the first two, none for the third; nothing typed into any pane; uninstall leaves no unit behind. Order text follows WO-0071's report.
+## WO-0074 - live check of WO-0071 (role: qa) - depends: WO-0075 pushed (0031bc1)
+**Read set:** this file (WO-0071), `docs/designs/liveness-watch.md`, `docs/reports/WO-0071-backend.md` (PM rulings Q1-Q9 and the open items), `.claude/skills/verify-supervisor-mesh/SKILL.md` (operator-stand-in mode, usage-limit stop, second-PM helpers from WO-0054).
+**Write access:** your report `docs/reports/WO-0074-qa.md`; evidence under `~/.local/state/supervisor-mesh-qa/WO-0074/`; a throwaway projmux project you delete at the end. Nothing else in this repo.
+**Must:** install from commit 0031bc1 at PROJECT scope, `mesh_init`, three leads with one `running` item each; set `[liveness] stall_after_min = 5` in the scratch config (deviation, recorded) so the run is short.
+- K1 a lead left idle at its prompt with its item running -> one stall_alert (cause idle_prompt) within 5 + 2 min: projmux attention on its pane, one PM message, one events line; no second alert while still idle; a new alert only after it was live again.
+- K2 a lead left on a dialog (resume or selection menu, real capture) -> stall_alert with cause dialog; replaces the constructed fixture wording if it differs (record the real line, redacted).
+- K3 a working lead (a long read-only task) -> no alert.
+- K4 `mesh liveness --json` and `mesh_status.liveness` rows match; `screen_baseline` shown on a first pass.
+- K5 the timer path: the OPERATOR runs `mesh liveness install --yes` for the scratch project only (one step through the PM, the exact command and the printed units shown first); the timer fires at least twice (journal lines); `uninstall --yes` leaves 0 units (`systemctl --user list-unit-files 'supervisor-mesh-liveness*'`).
+- K6 nothing typed into any pane by the watch: compare each lead pane's input line before and after every pass; no resume, relaunch or dialog answer in projmux events.
+**Operator keystrokes:** K5 install and uninstall only, one step at a time through the PM; folder trust under the standing delegation.
+**DoD (captured):** K1-K6 verdicts with evidence paths; units removed; the scratch project, agents and marketplace deleted; this repo's `git status` equal before and after; scrub 0 on your report.
 
 ## Constraints
 Read-only on `docs/decisions/`, `docs/tracker.md`, `docs/work-orders/`, `AGENTS.md`, `README.md`, design docs. No commits, no push. No worktree-destroying git commands. No secrets, session ids or absolute home paths in repo files. Self-report is not evidence. Worktrees under the durable root, never /tmp or a scratchpad.
