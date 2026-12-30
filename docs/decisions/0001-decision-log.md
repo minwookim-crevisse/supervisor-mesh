@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0020 — Orca replaces projmux as the pane and orchestration layer; mesh becomes the law and the instruments
+- Date: 2026-12-31
+- Status: accepted (operator)
+- Context: the operator stops using the projmux shell and moves to Orca, which already provides orchestration runs, tasks with dependencies, dispatch, a mailbox, supervised workers, worktrees, terminal read/send and decision gates (read from its CLI help on 2026-12-31; only `status` was run). Much of mesh 0.3.0 is transport and pane handling bound to projmux, and the screen-text code broke on every Claude Code update (2.1.329, 2.1.332, 2.1.354). The operator's goal: a software factory that ships no slop, with the operator out of development but still in context.
+- Decision: (1) freeze the projmux-bound work: WO-0057, WO-0058, WO-0069, WO-0074 (closed with its interim report; the scratch project is removed) and WO-0078. (2) Keep tool-independent work: WO-0067, WO-0068, WO-0072, WO-0073. (3) mesh's direction is three layers: principles with an enforcement point each (law), factory metrics computed from records (instruments), and an eval set from past rulings used both to grant autonomy per decision category and to test whether a harness element can be removed (experiment). (4) Every harness element is classified as a product invariant (kept, grown) or a compensation for a model weakness (carries an expiry test). First deliverable: a harness inventory.
+- Consequences: nothing ships from the frozen orders. Open check before any Orca adapter: whether an Orca decision gate can be resolved only by a human, whether an agent identity can be pinned, and whether human input is distinguishable from agent input. DEC-0017 (push approval typed by the operator) stays in force.
+
 ## DEC-0019 — PM handover to a new agent: one popup code, no re-pin prompt
 - Date: 2026-11-28
 - Status: accepted (operator), to be built as WO-0057 after WO-0056
