@@ -17,15 +17,15 @@ import time
 import unittest
 
 from _helpers import ROOT
-from test_mesh_d121 import DIR_VAR, D121Case, Operator
+from test_mesh_d121 import DIR_VAR, GENEROUS_S, D121Case, Operator
 
 sys.path.insert(0, str(ROOT))
 from mesh import layers  # noqa: E402
 
-T = 3  # seconds: the confirm timeout in these tests
+T = GENEROUS_S  # seconds: the confirm timeout in these tests (generous: no verdict here is a timeout, WO-0053)
 
 
-def read_code(proc, limit_s=10):
+def read_code(proc, limit_s=GENEROUS_S):
     """The code the helper shows on its screen ('' when it shows none), and the screen so far."""
     deadline, seen = time.monotonic() + limit_s, ""
     while time.monotonic() < deadline:
@@ -41,7 +41,7 @@ def read_code(proc, limit_s=10):
     return "", seen
 
 
-def steal_in_process(path, limit_s=5):
+def steal_in_process(path, limit_s=GENEROUS_S):
     """Read the code FIFO from THIS process (mesh's own pid is never a holder it counts): the popup's helper is then
     the only other process, and it gets no code."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
@@ -61,6 +61,21 @@ def steal_in_process(path, limit_s=5):
 
 
 class D124Case(D121Case):
+    def setUp(self):
+        super().setUp()
+        self.polls = 0
+
+    def counting_sleep(self, s):  # mesh's poll loop sleeps once per poll: the count says how often mesh has looked
+        self.polls += 1
+        time.sleep(s)
+
+    def await_polls(self, n, work):
+        """Let mesh poll `n` more times, or finish (its work dir is gone): a poll count, not a fixed real-time sleep,
+        which a loaded host stretches into fewer polls."""
+        want, deadline = self.polls + n, time.monotonic() + GENEROUS_S
+        while self.polls < want and os.path.isdir(work) and time.monotonic() < deadline:
+            time.sleep(0.01)
+
     def helper(self, argv, env):
         p = subprocess.Popen(argv, env={**os.environ, **env}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True)  # fmt: skip
@@ -109,11 +124,11 @@ class ThiefTests(D124Case):
 
         def on_code(op):
             p = second["p"] = self.helper(op.argv, op.env)  # waits on `code` (mesh writes it only once)
-            time.sleep(0.5)  # ~10 mesh polls with the second helper holding `code`
+            self.await_polls(10, op.env[DIR_VAR])  # 10 mesh polls with the second helper holding `code`
             p.kill()
             p.wait()
 
-        why = self.run_confirm(Operator(on_code=on_code), timeout_s=T)
+        why = self.run_confirm(Operator(on_code=on_code), timeout_s=T, sleep=self.counting_sleep)
         self.assertEqual(why, "second_writer")
         self.assertIsNotNone(second["p"].returncode)
 
@@ -134,7 +149,7 @@ class ThiefTests(D124Case):
 
         def sleep(s):  # hold mesh's first poll until both helpers hold `code`
             if not gate.is_set():
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + GENEROUS_S
                 while len(self._code_readers()) < 2 and time.monotonic() < deadline:
                     time.sleep(0.02)
                 gate.set()
@@ -222,7 +237,7 @@ class AfterThePopupTests(D124Case):
 
         def popup(argv, env, timeout_s):
             op(argv, env, timeout_s)
-            time.sleep(0.5)  # ~10 mesh polls after the helper has exited with its answer sent
+            self.await_polls(10, env[DIR_VAR])  # 10 mesh polls after the helper has exited with its answer sent
             answer = os.path.join(env[DIR_VAR], "answer")
             marks["dir_still_there"] = os.path.isdir(env[DIR_VAR])
             try:  # a writer can open a FIFO without blocking only while a reader (mesh) holds it
@@ -233,7 +248,7 @@ class AfterThePopupTests(D124Case):
             marks["returned"] = time.monotonic()
             return True
 
-        why = self.run_confirm(popup, timeout_s=T)
+        why = self.run_confirm(popup, timeout_s=T, sleep=self.counting_sleep)
         self.assertIsNone(why, op.screen + op.err)
         self.assertTrue(marks["dir_still_there"], "mesh judged and removed the dir before the popup returned")
         self.assertTrue(marks["mesh_still_listening"], "mesh judged before the popup returned")
@@ -248,10 +263,10 @@ class AfterThePopupTests(D124Case):
             fd = os.open(os.path.join(env[DIR_VAR], "answer"), os.O_WRONLY | os.O_NONBLOCK)
             os.write(fd, f"{layers.CONFIRM_NO_CODE} {op.proc.pid}\n".encode())
             os.close(fd)
-            time.sleep(0.3)
+            self.await_polls(6, env[DIR_VAR])  # mesh polls while the second line is in the FIFO
             return True
 
-        self.assertIsNotNone(self.run_confirm(popup, timeout_s=T))
+        self.assertIsNotNone(self.run_confirm(popup, timeout_s=T, sleep=self.counting_sleep))
 
     def test_a_popup_that_returns_failed_after_a_right_answer_is_refused(self):
         def popup(argv, env, timeout_s):

@@ -13,8 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import ROOT
-from test_mesh_d121 import DIR_VAR, D121Case, Gate, Operator
+from _helpers import ROOT, slow
+from test_mesh_d121 import DIR_VAR, GENEROUS_S, D121Case, Gate, Operator
 from test_mesh_security_wo0023 import Case
 
 sys.path.insert(0, str(ROOT))
@@ -37,7 +37,7 @@ class F12Tests(D121Case):
 
             with mock.patch.object(layers.tempfile, "mkdtemp", mkdtemp):
                 op = Operator()
-                self.assertEqual(self.run_confirm(op, timeout_s=2), "tampered")
+                self.assertEqual(self.run_confirm(op), "tampered")
                 self.assertEqual(op.calls, 0)
 
     def test_the_f12_shape_a_planted_file_and_a_forged_answer_beside_a_refusing_operator(self):
@@ -56,7 +56,7 @@ class F12Tests(D121Case):
             return True
 
         self.codes = []
-        self.assertEqual(self.run_confirm(popup, timeout_s=2), "no_answer")  # D124: the popup returned, no answer
+        self.assertEqual(self.run_confirm(popup), "no_answer")  # D124: the popup returned, no answer
         self.assertEqual(len(self.codes), 1)
         self.assertNotEqual(self.codes[0], 0)
 
@@ -65,7 +65,7 @@ class F12Tests(D121Case):
             op.proc.kill()
             op.proc.wait()
 
-        self.assertEqual(self.run_confirm(Operator(on_code=on_code), timeout_s=2), "no_answer")  # D124
+        self.assertEqual(self.run_confirm(Operator(on_code=on_code)), "no_answer")  # D124
 
     def test_a_helper_that_times_out_sends_nothing_that_approves(self):
         op = Operator(on_code=lambda op: op.proc.wait(10), answer=lambda c: c)  # the operator never types in time
@@ -89,7 +89,7 @@ class F12Tests(D121Case):
                     op.stolen = p.stdout.readline().strip()
 
                 op = Operator(before=before)
-                self.assertIn(self.run_confirm(op, timeout_s=3), ("popup_gone", "second_writer"))
+                self.assertIn(self.run_confirm(op), ("popup_gone", "second_writer"))
                 self.assertEqual(len(op.stolen), layers.CONFIRM_LEN)
                 self.assertIn("no code", op.screen)
 
@@ -128,6 +128,7 @@ class PrivilegedNameTests(unittest.TestCase):
             self.assertFalse(pane.privileged(cmd), cmd)
 
 
+@slow("the fake tmux popup runs the real mesh/confirm.py helper process")
 class PrivilegedCaseFoldWireTests(Case):
     """In process, through pane_command: `/CONFIG` and `/Config` need the popup code like `/config`."""
 
@@ -139,7 +140,7 @@ class PrivilegedCaseFoldWireTests(Case):
         self.fakes.agent("pm-uid", "pm", self.root, pane="pane-pm", tmux_id="%1")
         self.fakes.agent("be-uid", "backend", self.root, pane="pane-be", tmux_id="%2")
         self.pin(session="s-pm")
-        self.store.config_path.write_text("[confirm]\ntimeout_s = 2\n")
+        self.store.config_path.write_text(f"[confirm]\ntimeout_s = {GENEROUS_S}\n")
 
     def send(self, command):
         from mesh.model import Caller
