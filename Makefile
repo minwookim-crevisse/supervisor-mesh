@@ -1,8 +1,16 @@
-.PHONY: check test gc scrub formal
-check:
+.PHONY: check check-fast test test-fast test-slow test-tiers gc scrub formal
+check:  # the full gate: every test, both tiers
 	scripts/audit.sh
+check-fast:  # the fast gate: the fast test tier, every other gate the same (WO-0053)
+	scripts/audit.sh --fast
 test:
 	python3 -m unittest discover -s tests -v
+test-fast:
+	python3 scripts/test_tier.py fast
+test-slow:  # tests that need a real process or a real timeout (marked with tests/_helpers.py slow)
+	python3 scripts/test_tier.py slow
+test-tiers:  # the test count of each tier; fast + slow = all
+	@for t in fast slow all; do printf '%s %s\n' $$t "$$(python3 scripts/test_tier.py $$t --count)"; done
 gc:
 	python3 scripts/gc/check_docs_drift.py --exclude templates --exclude docs/core
 	python3 scripts/gc/check_structure.py --exclude templates --exclude docs/core

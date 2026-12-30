@@ -21,3 +21,16 @@ def invariant_block(text: str) -> str:
     start = text.index("<!-- INVARIANT:BEGIN")
     end = text.index("<!-- INVARIANT:END -->") + len("<!-- INVARIANT:END -->")
     return text[start:end]
+
+
+def slow(reason: str):
+    """Marks a test method or TestCase class for the SLOW tier (WO-0053): it needs a real process or a real timeout,
+    so `scripts/test_tier.py fast` leaves it out and `make check` still runs it. `reason` says which real wait."""
+    if not reason:
+        raise ValueError("slow() needs the reason the test cannot run on an injected clock")
+
+    def mark(obj):
+        obj.mesh_slow = reason
+        return obj
+
+    return mark
