@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from _helpers import ROOT, slow
+from _mesh_fakes import HELPER_WAITS
 
 sys.path.insert(0, str(ROOT))
 from mesh import layers  # noqa: E402
@@ -144,6 +145,9 @@ class D121Case(unittest.TestCase):
         patcher = mock.patch.object(layers.tempfile, "mkdtemp", mkdtemp)
         patcher.start()
         self.addCleanup(patcher.stop)
+        waits = mock.patch.dict(os.environ, HELPER_WAITS)  # every helper a test starts inherits os.environ
+        waits.start()
+        self.addCleanup(waits.stop)
         self.kids = []
 
     def tearDown(self):
@@ -356,6 +360,29 @@ class RefusedAsBeforeTests(D121Case):
         self.assertIn("display-popup", popup)
         self.assertIn(f"{DIR_VAR}=/t/mesh-confirm-x", popup[popup.index("-e") + 1])
         self.assertEqual(popup[-1], "py helper 5")
+
+
+class LongerWaitTests(unittest.TestCase):
+    """WO-0053: the helper's waits can only be LENGTHENED through the env (tests on a loaded host); the default holds
+    when the variable is unset, unparsable, shorter than the default or past the cap."""
+
+    def test_the_defaults_are_unchanged(self):
+        from mesh import confirm
+
+        self.assertEqual((confirm.HOLD_S, confirm.CODE_WAIT_S), (1.5, 2.0))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(confirm._longer("HOLD_S", confirm.HOLD_S), 1.5)
+            self.assertEqual(confirm._longer("CODE_WAIT_S", confirm.CODE_WAIT_S), 2.0)
+
+    def test_only_a_longer_value_within_the_cap_is_taken(self):
+        from mesh import confirm
+
+        for raw, want in (("5", 5.0), ("60", 60.0), ("1.5", 1.5), ("1", 1.5), ("0", 1.5), ("-3", 1.5), ("61", 1.5),
+                          ("nan", 1.5), ("inf", 1.5), ("", 1.5), ("x", 1.5)):  # fmt: skip
+            with self.subTest(raw=raw), mock.patch.dict(os.environ, {"MESH_CONFIRM_HOLD_S": raw}):
+                self.assertEqual(confirm._longer("HOLD_S", confirm.HOLD_S), want)
+        with mock.patch.dict(os.environ, {"MESH_CONFIRM_CODE_WAIT_S": "30", "MESH_CONFIRM_HOLD_S": "9"}):
+            self.assertEqual(confirm._longer("CODE_WAIT_S", confirm.CODE_WAIT_S), 30.0)
 
 
 if __name__ == "__main__":

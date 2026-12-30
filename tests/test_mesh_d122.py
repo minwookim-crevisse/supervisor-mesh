@@ -157,7 +157,8 @@ class PrivilegedCaseFoldWireTests(Case):
             out = self.send(command)
             self.assertEqual(out.data["error"]["reason"], "confirm_failed", (command, out.data))
             self.fakes.set(popup="right")
-            self.assertTrue(self.send(command).ok, command)
+            out = self.send(command)
+            self.assertTrue(out.ok, (command, out.data))  # WO-0053: the refusal, if any, in the message
         self.assertEqual(len(self.fakes.calls("tmux", "-L", "projmux", "display-popup")), 12)
         self.assertEqual(self.fakes.load()["tmux"]["%2"]["submitted"],
                          ["/CONFIG", "/Config", "/Allowed-Tools", "/SETTINGS", "/Plugins", "/permission"])  # fmt: skip

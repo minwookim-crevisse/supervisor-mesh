@@ -26,6 +26,18 @@ NO_CODE = "mesh-confirm/no-code"  # D124: the third outcome, distinct from any t
 CODE_WAIT_S = 2.0  # how long to wait for the code (mesh writes it on its next poll after this reader opens `code`)
 CLOSE_S = 10.0  # the "no code" screen: how long it stays up unless the operator presses Enter
 MAX_TYPED = 64
+LONGER_VAR = {"HOLD_S": "MESH_CONFIRM_HOLD_S", "CODE_WAIT_S": "MESH_CONFIRM_CODE_WAIT_S"}
+LONGER_MAX_S = 60.0
+
+
+def _longer(name: str, default: float) -> float:
+    """WO-0053: a test on a loaded host may LENGTHEN one of the waits above through its env var (up to LONGER_MAX_S);
+    unset, unparsable, shorter or past the cap, the default holds. A wait can never be made shorter this way."""
+    try:
+        value = float(os.environ.get(LONGER_VAR[name], ""))
+    except ValueError:
+        return default
+    return value if default <= value <= LONGER_MAX_S else default
 
 
 def _fifo(path: str) -> bool:
@@ -94,7 +106,7 @@ def main(argv: list[str]) -> int:
         return 2
     timeout = max(1, int(argv[1]))
     deadline = time.monotonic() + timeout
-    code = _read_code(os.path.join(work, "code"), min(deadline, time.monotonic() + CODE_WAIT_S))
+    code = _read_code(os.path.join(work, "code"), min(deadline, time.monotonic() + _longer("CODE_WAIT_S", CODE_WAIT_S)))
     if not code:
         _send(work, f"{NO_CODE} {os.getpid()}", 0)  # D124: tell mesh first; the screen below may wait for Enter
         sys.stdout.write("supervisor-mesh: no code received (D121); refused. Ask the PM to retry. [Enter closes]\n")
@@ -118,7 +130,7 @@ def main(argv: list[str]) -> int:
     finally:
         signal.alarm(0)
     typed = " ".join(typed.split())[:MAX_TYPED]  # one line, no control characters
-    return 0 if _send(work, f"{MAGIC} {os.getpid()} {typed}", HOLD_S, "\nsent\n") else 4
+    return 0 if _send(work, f"{MAGIC} {os.getpid()} {typed}", _longer("HOLD_S", HOLD_S), "\nsent\n") else 4
 
 
 if __name__ == "__main__":
