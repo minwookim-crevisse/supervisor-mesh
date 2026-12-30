@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 
 sys.path.insert(0, str(ROOT))
 from test_mesh_state import contract, doc_of, item_in  # noqa: E402
@@ -223,6 +223,7 @@ class SharedTreeUntouchedTests(RepoCase):
         self.assertFalse((self.root / "new.txt").exists() or (self.root / "build").exists())
 
 
+@slow("a real 1 s verify timeout on a hanging command, then a real 2.5 s wait for its grandchild")
 class TimeoutTests(RepoCase):
     def test_a_command_past_its_timeout_is_killed_with_its_whole_process_group(self):
         marker = self.tmp / "grandchild-survived.txt"
@@ -434,6 +435,7 @@ class ReproFactTests(FactsCase):
         self.assert_refused(self.do(Verb.READY, PM, ReadyArgs()), RefusalCode.REPRO_NOT_REPRODUCED)
         self.assertEqual(self.item().phase, Phase.DRAFT)
 
+    @slow("a real 1 s repro timeout on a sleeping command")
     def test_126_127_spawn_error_and_timeout_are_not_runnable(self):
         self.config("[repro]\ntimeout_s = 1\n")
         for code in ("raise SystemExit(127)", "raise SystemExit(126)", "import time; time.sleep(30)"):

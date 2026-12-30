@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import Fakes
 
 sys.path.insert(0, str(ROOT))
@@ -46,6 +46,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(r.code)
         self.assertFalse(r.ok)
 
+    @slow("a real 0.5 s runner timeout, then a real 3.5 s wait for the grandchild that must be dead")
     def test_a_timeout_kills_the_whole_process_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "late"
