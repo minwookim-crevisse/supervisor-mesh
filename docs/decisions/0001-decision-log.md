@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0021 — Branch and merge policy: operator approval only at the merge into main
+- Date: 2026-12-31
+- Status: accepted (operator); mechanism to be built (WO-0082), prerequisite WO-0053
+- Context: every push went to `main` through the Ship session with an operator-typed approval (DEC-0017), more than ten times in one working period; all sessions shared one working tree (three cleanup excusals, deferred orders, hand-made path lists); `main` carried eight unreleased commits under the released version number; `make check` took about ten minutes and ran three times per change.
+- Decision: (1) `main` holds releases only. Work happens on one branch per work item, cut from `develop`, each in its own worktree. (2) A work branch reaches `develop` through a pull request that merges automatically when the auto-approve criteria pass; no operator review there. (3) The operator's approval is required, and recognized, only for the merge of `develop` into `main` (a release). DEC-0017 is narrowed to that merge. (4) Gates are tiered: a fast deterministic gate on every pull request, a full gate on `develop` every night, the heavy gate (live end-to-end, full code audit, version bump) before the merge into `main`. (5) The policy ships in the plugin as a skill that installs and checks the mechanism (branch rules, the gate workflow, the criteria file and its evaluator); the criteria live in a machine-readable file, not in prose.
+- Consequences: design `docs/designs/merge-policy.md`. Open: with one forge account, a rule "only the operator merges into main" cannot be enforced by the forge against an agent holding the same credential; until a separate agent identity exists it rests on the harness as DEC-0017 does today. The auto-approve scope widens or narrows by the revert rate of auto-merged pull requests and the eval agreement per decision category.
+
 ## DEC-0020 — Orca replaces projmux as the pane and orchestration layer; mesh becomes the law and the instruments
 - Date: 2026-12-31
 - Status: accepted (operator)
