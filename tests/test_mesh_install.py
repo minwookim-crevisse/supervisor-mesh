@@ -8,7 +8,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import Fakes, parse_caller
 from test_mesh_state import item_in
 from test_mesh_tracker import FIXTURE
@@ -27,6 +27,10 @@ MATT = [
     ["plugin", "install", "mattpocock-skills@claude-plugins-official", "--scope", "project"],
 ]
 LIST = ["plugin", "marketplace", "list", "--json"]
+
+
+# WO-0053: the slow-tier reason of every test that shows the confirm popup
+POPUP = "the fake tmux popup runs the real mesh/confirm.py helper process (or waits out a real confirm timeout)"
 
 
 class Case(unittest.TestCase):
@@ -62,6 +66,7 @@ class Case(unittest.TestCase):
 
 
 class CompanionsInstallTests(Case):
+    @slow(POPUP)
     def test_the_whole_plan_runs_at_project_scope_and_the_receipt_records_codes_and_versions(self):
         self.fakes.set(claude_versions={"pstack": "0.4.1", "mattpocock-skills": "2.0.0"})
         ev = self.event("ok, run companions_install")
@@ -84,6 +89,7 @@ class CompanionsInstallTests(Case):
         self.assertNotIn("installed_plugins", text)
         self.assertEqual(self.fakes.calls("git"), [])
 
+    @slow(POPUP)
     def test_a_declared_official_marketplace_is_not_added_again(self):
         self.fakes.set(claude_marketplaces=[{"name": "claude-plugins-official"}, {"name": "secret-market"}])
         out = self.call("companions_install", {"event_id": self.event("companions_install")})
@@ -99,6 +105,7 @@ class CompanionsInstallTests(Case):
             },
         )
 
+    @slow(POPUP)
     def test_one_plugin_name_installs_only_that_plugin(self):
         out = self.call("companions_install", {"event_id": self.event("install pstack"), "only": "pstack"})
         self.assertTrue(out.ok, out.data)
@@ -115,6 +122,7 @@ class CompanionsInstallTests(Case):
             self.assertEqual(out.data["error"]["reason"], "event_not_bound", text)
         self.assertEqual(self.claude_calls(), [])
 
+    @slow(POPUP)
     def test_unknown_reused_and_stale_events_are_refused(self):
         self.assertEqual(
             self.call("companions_install", {"event_id": "ev-000099"}).data["error"]["reason"], "event_unknown"
@@ -136,6 +144,7 @@ class CompanionsInstallTests(Case):
             )
         self.assertEqual(self.claude_calls(), [])
 
+    @slow(POPUP)
     def test_a_failed_step_stops_that_plugin_and_reports_every_code(self):
         self.fakes.set(exit={"claude plugin install pstack@cursor-plugins": 1})
         out = self.call("companions_install", {"event_id": self.event("companions_install")})

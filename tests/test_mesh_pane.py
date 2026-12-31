@@ -6,7 +6,7 @@ import json
 import sys
 import unittest
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import BUSY_SCREEN, PERMISSION_SCREEN, RULE, TRUST_SCREEN, ready_screen
 
 sys.path.insert(0, str(ROOT))
@@ -194,6 +194,7 @@ class PaneCommandRequiredTests(PaneCase):
         self.assertEqual(self.keys(), [])
         self.assertEqual(self.store.read().doc.event_uses, {})
 
+    @slow("the fake tmux popup runs the real mesh/confirm.py helper process (/config is privileged)")
     def test_the_two_whole_token_cases(self):
         for text, command in (
             ("/c \ud574\uc918", "/config"),
