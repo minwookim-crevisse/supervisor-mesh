@@ -29,6 +29,7 @@ A gate result is bound to the commit it ran on and is reused, never re-run, for 
 | C6 | no file of another item's declared scope is touched | scopes in the state file |
 | C7 | protected zone untouched, or an independent verdict exists | see below |
 | C8 | auto-merge is not paused | pause flag |
+| C9 | a pull request that touches authority code also passed the slow tier on its head commit (the fast tier leaves out tests that need a real process, the confirm popup among them) | gate record for that commit |
 
 Protected zone (high expected pain: likely to matter, hard to change later): stored formats (`mesh/model.py`, the schema fingerprint), authority code (identity, pin, confirm, the operator-event hook), tool interfaces, shipped prose (agents, skills, templates), the version file, the decision log. A pull request that touches it still merges without the operator, but only with (a) a verdict from a fresh agent that did not write the change and (b) for shipped prose, an eval run that is not worse than the base. Every protected-zone change is listed by name in the release digest the operator reads at the merge into `main`.
 
