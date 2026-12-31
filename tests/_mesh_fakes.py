@@ -20,10 +20,6 @@ import sys
 from pathlib import Path
 
 RULE = "─" * 60
-HELPER_WAITS = {  # WO-0053: mesh/confirm.py's own waits, lengthened (never shortened) so host load decides no verdict
-    "MESH_CONFIRM_CODE_WAIT_S": "10",  # ends when the code arrives; waited out in full only when it was stolen
-    "MESH_CONFIRM_HOLD_S": "5",  # always waited out in full (mesh closes `answer` only after the popup returned)
-}
 
 FAKE = r"""#!__PYTHON__
 import json, os, sys
@@ -238,7 +234,6 @@ class Fakes:
         env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
         env["MESH_FAKE_STATE"] = str(self.state_p)
         env["MESH_FAKE_LOG"] = str(self.log_p)
-        env.update(HELPER_WAITS)  # WO-0053: the real confirm helper a fake popup starts waits generously
         env.update(extra)
         return env
 
