@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0022 — First principle: knowledge, principles and rules are not permanent
+- Date: 2026-12-31
+- Status: accepted (operator)
+- Context: principles borrowed from outside did not decide real conflicts here; rules bound to one tool broke on each release; a search of a large talk archive showed claims that contradict each other by model generation, by the speaker's context and by the speaker's interest. The operator first expected that learning many talks would raise quality, and concluded that knowledge has to be kept current instead.
+- Decision: the first principle of the plugin is that knowledge, principles and rules are not permanent (P0 in `docs/conventions/principles.md`). The method is two loops kept running: the feedback loop from this repo and adopting projects (findings, incidents, eval results, rule-firing records), and pull from the outside talk archive through its MCP server when a decision is open or the archive has changed. The review cadence is itself under review: it starts from the proposal in `docs/designs/knowledge-graph.md` and is adjusted by how often a review changes something.
+- Consequences: every principle and rule carries the date it was last checked and what triggers the next check. Only the review procedure changes or retires one; an agent never drops a rule in the middle of a task on the ground that rules are not permanent. Invariants (operator authority, stored formats) are reviewed too, and change only by the operator's decision.
+
 ## DEC-0021 — Branch and merge policy: operator approval only at the merge into main
 - Date: 2026-12-31
 - Status: accepted (operator); mechanism to be built (WO-0082), prerequisite WO-0053

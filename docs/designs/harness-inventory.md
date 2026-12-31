@@ -52,3 +52,17 @@ On each new model or Claude Code release, and before any element is rewritten: r
 1. Build the eval set and run the first agreement measurement.
 2. Run the expiry test on the dispatch header and the role-lead files first (largest, most repeated).
 3. Write the principles document: at most 8 principles, each with its incident and its enforcement point, and the expected-pain rule for what goes to the operator.
+
+## Outside check (first pull from a talk archive, 2026-12-31)
+Question searched: is harness engineering still needed as models improve, or does it become a burden. Read: targeted transcript passages of two talks (not the whole talks).
+| source | what it says (ours, from the passages) | attributes |
+|---|---|---|
+| S-06 "Is the Agent Harness Dead?" (AI Engineer New York 2026) | Two studies it cites found the choice of harness made no significant score difference on newer models, but a significant difference in cost per task. The harness no longer adds coding skill; what stays is trust and security, efficiency, infrastructure, and opening tasks models cannot yet do. For a new kind of product the team put prompts and guardrails BACK. Guardrails that patch model behaviour ("shims") are tracked centrally, each use is logged, and one is removed when it stops firing. | evidence: experience plus two cited studies not read by us; interest: the speaker builds a harness product; era: 2026 |
+| S-07 "On Engineering AI Systems that Endure The Bitter Lesson" (AI Engineer World's Fair 2025) | Do not hand-engineer below the level the task needs; prompt tricks are not engineering. Invest in the specification, essential control flow and tools, and evals; keep the system decoupled from models and inference strategies, which expire fastest. | evidence: argument; interest: the speaker maintains a framework built on this view; era: 2025 |
+
+What it changes here:
+- Supports the A / B / C split: what the first source says survives (trust, security, infrastructure) is class A and B.
+- Qualifies class C: compensation is not only removed over time. It is ADDED again wherever the work moves past what models do well. Supervising many sessions is such a frontier, so C here will grow in places while it shrinks for plain coding. The rule is to log and expire, not to minimise.
+- Adds a cost column that was missing: efficiency (tokens and time per task) is a reason to keep or change a harness element even when quality is equal.
+- Gives a cheaper expiry test than re-running the eval set on every release: log each time an element acts, and flag one that has not acted for a set period. mesh already logs every refusal with its fixed rule, so refusal rules can be the first elements measured this way. This matches "branches never taken" from source S-04.
+- Supports the pane-layer decision (DEC-0020): the screen-text code was entangled with a swappable piece, which the second source names as what expires fastest.
