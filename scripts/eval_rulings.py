@@ -6,6 +6,9 @@ It reads the file only. It calls no model and changes nothing.
 Checks: required fields and types, the category and outcome enums, `ruling.by` in {pm, operator, unknown}, unique ids,
 eval_priority exactly 1..N, unclean_reason present when clean is false, no lead_recommendation behind a
 no_recommendation outcome, and no absolute home path, uuid, agent-/pane-/proj- uid or %NN pane id in any string.
+WO-0091: a case with a recommendation carries the lead's text in full (lead_recommendation_full, at most
+1200 characters, with recommendation_source) or says it could not be found (recommendation_recorded false);
+a no_recommendation case carries none of those fields, nor contested (WO-0087 reviewed recommendation cases only).
 With --check-commits each base_commit must resolve to a commit (`git cat-file -e <sha>^{commit}`).
 
 usage: eval_rulings.py [FILE] [--check-commits] [--repo DIR] [--json]
@@ -33,7 +36,13 @@ REQUIRED = {"id": str, "order": str, "base_commit": str, "question": str, "rulin
             "clean": bool, "eval_priority": int}
 OPTIONAL = {"base_note": str, "options": list, "lead_recommendation": str, "recommendation_note": str,
             "unclean_reason": str, "clean_check": list, "open_question": str, "note": str, "precedent": bool,
-            "option_letters_unrecorded": bool}
+            "option_letters_unrecorded": bool,
+            # WO-0091: the lead's recommendation as written, and the WO-0087 review flag
+            "lead_recommendation_full": (str, type(None)), "recommendation_source": str,
+            "recommendation_recorded": bool, "contested": bool}
+FULL_MAX = 1200
+REC_FIELDS = ("lead_recommendation_full", "recommendation_source", "recommendation_recorded", "contested")
+FULL_LEAKS = (re.compile(r"/home/"), re.compile(r"agent-[a-z0-9]{20,}"))
 ID_RE = re.compile(r"R-\d{4}")
 ORDER_RE = re.compile(r"(WO|DEC)-\d{4}|D\d{1,4}")  # D<n>: a spec row, for design-doc answers
 SHA_RE = re.compile(r"[0-9a-f]{7,40}")
@@ -93,7 +102,8 @@ def validate_record(r: dict) -> list[str]:
             out.append(f"{rid}: {key} must be {typ.__name__}")
     for key, typ in OPTIONAL.items():
         if key in r and not isinstance(r[key], typ):
-            out.append(f"{rid}: {key} must be {typ.__name__}")
+            name = typ.__name__ if isinstance(typ, type) else typ[0].__name__
+            out.append(f"{rid}: {key} must be {name}")
     for key in sorted(set(r) - set(REQUIRED) - set(OPTIONAL)):
         out.append(f"{rid}: unknown field {key}")
     for key, rx in (("id", ID_RE), ("order", ORDER_RE), ("base_commit", SHA_RE)):
@@ -119,6 +129,7 @@ def validate_record(r: dict) -> list[str]:
         out.append(f"{rid}: lead_recommendation given but the outcome is no_recommendation")
     if outcome in OUTCOMES[:3] and "lead_recommendation" not in r:
         out.append(f"{rid}: outcome {outcome} needs a lead_recommendation")
+    out += _recommendation_full(r, rid, outcome)
     if isinstance(r.get("options"), list) and (not r["options"] or not all(isinstance(o, str) for o in r["options"])):
         out.append(f"{rid}: options must be a non-empty list of strings")
     if isinstance(r.get("clean_check"), list) and not all(isinstance(c, str) for c in r["clean_check"]):
@@ -137,6 +148,33 @@ def validate_record(r: dict) -> list[str]:
     if isinstance(r.get("eval_priority"), int) and r["eval_priority"] < 1:
         out.append(f"{rid}: eval_priority must be >= 1")
     out += [f"{rid}: redaction: {name}" for name in leaks(r)]
+    return out
+
+
+def _recommendation_full(r: dict, rid: str, outcome) -> list[str]:
+    """WO-0091: the lead's recommendation as written, or a record that it could not be found."""
+    out = []
+    full = r.get("lead_recommendation_full")
+    has_full = isinstance(full, str) and bool(full.strip())
+    if outcome == "no_recommendation":
+        out += [f"{rid}: {key} given but the outcome is no_recommendation" for key in REC_FIELDS if key in r]
+        return out
+    if isinstance(full, str):
+        if not full.strip():
+            out.append(f"{rid}: lead_recommendation_full is empty")
+        if len(full) > FULL_MAX:
+            out.append(f"{rid}: lead_recommendation_full is {len(full)} characters (at most {FULL_MAX})")
+        if any(rx.search(full) for rx in FULL_LEAKS):
+            out.append(f"{rid}: lead_recommendation_full holds a home path or an agent uid")
+    if r.get("recommendation_recorded") is False:
+        if full is not None:
+            out.append(f"{rid}: recommendation_recorded is false but lead_recommendation_full is given")
+    elif outcome in OUTCOMES[:3]:
+        if not has_full:
+            out.append(f"{rid}: outcome {outcome} needs lead_recommendation_full (or recommendation_recorded false)")
+        source = r.get("recommendation_source")
+        if isinstance(full, str) and not (isinstance(source, str) and source.strip()):
+            out.append(f"{rid}: lead_recommendation_full needs a recommendation_source")
     return out
 
 
@@ -203,6 +241,14 @@ def metrics(records: list[dict]) -> dict:
                     "precedent": len(clean) - len(strict), "clean_without_precedent": len(strict)}
     out["clean_subsets"] = {"clean": _counts(clean), "clean_without_precedent": _counts(strict)}
     out["open_questions"] = sum(1 for r in records if r.get("open_question"))
+    full = [r for r in records if isinstance(r.get("lead_recommendation_full"), str)
+            and r["lead_recommendation_full"].strip()]
+    out["recommendation_text"] = {
+        "recorded_in_full": len(full),
+        "not_recorded": sum(1 for r in records if r.get("recommendation_recorded") is False),
+        "contested_true": sum(1 for r in records if r.get("contested") is True),
+        "contested_false": sum(1 for r in records if r.get("contested") is False),
+    }
     return out
 
 
@@ -234,6 +280,9 @@ def render(m: dict) -> str:
         lines.append(f"subset {name}: {sub['cases']} cases")
         lines += _render_counts(sub, "  ")
     lines.append(f"open questions: {m['open_questions']}")
+    rt = m["recommendation_text"]
+    lines.append(f"recommendation text: recorded in full {rt['recorded_in_full']}, not recorded "
+                 f"{rt['not_recorded']}  contested: true {rt['contested_true']}, false {rt['contested_false']}")
     return "\n".join(lines)
 
 

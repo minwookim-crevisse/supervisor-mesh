@@ -30,11 +30,15 @@ def case(i, **over):
 
 FIXTURE = [
     case(1),
-    case(2, lead_recommendation="Rename it.", recommendation_outcome="unchanged", category="wording_ux"),
+    case(2, lead_recommendation="Rename it.", recommendation_outcome="unchanged", category="wording_ux",
+         lead_recommendation_full="FYI: I recommend renaming it to match the doc.",
+         recommendation_source="WO-0001-fyi1", contested=True),
     case(3, lead_recommendation="Keep it.", recommendation_outcome="changed_detail", category="wording_ux",
-         ruling={"decision": "Keep it, plus a flag.", "by": "operator"}),
+         ruling={"decision": "Keep it, plus a flag.", "by": "operator"}, recommendation_recorded=False,
+         contested=False),
     case(4, lead_recommendation="Drop it.", recommendation_outcome="overturned", category="scope_cut",
-         clean=False, unclean_reason="base holds the answer"),
+         clean=False, unclean_reason="base holds the answer", lead_recommendation_full="Drop it; it is unused.",
+         recommendation_source="docs/reports/WO-0001-backend.md § Questions", recommendation_recorded=True),
     case(5, order="DEC-0017", category="security_boundary", ruling={"decision": "Ship pane.", "by": "operator"},
          options=["a", "b"], base_note="commit before the decision", open_question="Q1"),
     case(6, category="cleanup_excusal", precedent=True, note="precedent: an earlier report"),
@@ -160,6 +164,50 @@ class RejectionTests(unittest.TestCase):
         self.assert_rejected(lambda rs: rs[0].__setitem__("lead_recommendation", "x"), "outcome is no_recommendation")
         self.assert_rejected(lambda rs: rs[1].pop("lead_recommendation"), "needs a lead_recommendation")
 
+    def test_a_recommendation_needs_its_full_text_or_recorded_false(self):
+        # WO-0091 rule 1
+        self.assert_rejected(lambda rs: rs[1].pop("lead_recommendation_full"),
+                             "outcome unchanged needs lead_recommendation_full")
+        self.assert_rejected(lambda rs: rs[2].pop("recommendation_recorded"),
+                             "outcome changed_detail needs lead_recommendation_full")
+        self.assert_rejected(lambda rs: rs[3].__setitem__("lead_recommendation_full", "  "),
+                             "lead_recommendation_full is empty")
+        self.assert_rejected(lambda rs: rs[1].pop("recommendation_source"), "needs a recommendation_source")
+        self.assert_rejected(lambda rs: rs[1].__setitem__("recommendation_source", ""), "needs a recommendation_source")
+        # recorded false stands in for the text; a null text with recorded false is accepted too
+        self.assertEqual(self.problems(lambda rs: rs[2].__setitem__("lead_recommendation_full", None)), [])
+
+    def test_recommendation_field_types_and_length(self):
+        # WO-0091 rule 2
+        self.assert_rejected(lambda rs: rs[1].__setitem__("lead_recommendation_full", 3),
+                             "lead_recommendation_full must be str")
+        self.assert_rejected(lambda rs: rs[1].__setitem__("recommendation_source", ["x"]),
+                             "recommendation_source must be str")
+        self.assert_rejected(lambda rs: rs[2].__setitem__("recommendation_recorded", "no"),
+                             "recommendation_recorded must be bool")
+        self.assert_rejected(lambda rs: rs[1].__setitem__("contested", 1), "contested must be bool")
+        self.assertEqual(self.problems(lambda rs: rs[1].__setitem__("lead_recommendation_full", "x" * 1200)), [])
+        self.assert_rejected(lambda rs: rs[1].__setitem__("lead_recommendation_full", "x" * 1201),
+                             "1201 characters (at most 1200)")
+        self.assert_rejected(lambda rs: rs[2].__setitem__("lead_recommendation_full", "Keep it."),
+                             "recommendation_recorded is false but lead_recommendation_full is given")
+
+    def test_recommendation_full_text_leaks(self):
+        # WO-0091 rule 2: built at run time, the scrub gate scans this file
+        for text in ("see /" + "home/ for it", "ask agent-" + "a" * 20):
+            with self.subTest(text=text[:12]):
+                self.assert_rejected(lambda rs, t=text: rs[1].__setitem__("lead_recommendation_full", t),
+                                     "lead_recommendation_full holds a home path or an agent uid")
+        self.assertEqual(self.problems(lambda rs: rs[1].__setitem__("lead_recommendation_full", "agent-<uid>")), [])
+
+    def test_no_recommendation_takes_no_recommendation_fields(self):
+        # WO-0091 rule 3; contested too: WO-0087 reviewed only cases with a recommendation
+        for key, value in (("lead_recommendation_full", "x"), ("recommendation_source", "WO-0001-fyi1"),
+                           ("recommendation_recorded", False), ("contested", True), ("contested", False)):
+            with self.subTest(key=key):
+                self.assert_rejected(lambda rs, k=key, v=value: rs[0].__setitem__(k, v),
+                                     f"{key} given but the outcome is no_recommendation")
+
     def test_duplicate_ids(self):
         self.assert_rejected(lambda rs: rs[1].__setitem__("id", "R-0001"), "duplicate id R-0001")
 
@@ -237,6 +285,10 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(db["shares"], {"pm": 0.667, "operator": 0.333})  # unknown is left out of the share
         self.assertEqual(m["clean"], {"clean": 6, "unclean": 1, "precedent": 1, "clean_without_precedent": 5})
         self.assertEqual(m["open_questions"], 1)
+        self.assertEqual(m["recommendation_text"],
+                         {"recorded_in_full": 2, "not_recorded": 1, "contested_true": 1, "contested_false": 1})
+        self.assertIn("recommendation text: recorded in full 2, not recorded 1  contested: true 1, false 1",
+                      ev.render(m))
 
     def test_rates_with_and_without_precedent(self):
         m = ev.metrics(FIXTURE)
@@ -261,6 +313,8 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(m["cases"], 0)
         self.assertEqual(m["decided_by"]["shares"], {"pm": None, "operator": None})
         self.assertEqual(m["clean_subsets"]["clean"]["cases"], 0)
+        self.assertEqual(m["recommendation_text"],
+                         {"recorded_in_full": 0, "not_recorded": 0, "contested_true": 0, "contested_false": 0})
         ev.render(m)
 
 

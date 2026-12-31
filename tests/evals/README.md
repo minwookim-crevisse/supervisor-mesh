@@ -35,6 +35,10 @@ Some cases were left out:
 | `options` | only when the source lists them, as recorded, in the source's order, none marked as chosen or recommended |
 | `lead_recommendation` | only when the source records one: "accepted", "confirmed", an FYI the PM confirmed, "replacing the lead's first proposal". The `note` says when it is inferred. |
 | `ruling` | `{decision, by: pm \| operator \| unknown}`; `operator` only where the case's own block says the operator answered, or a doc-level line says so for an explicit range that covers the case; that line is cited in `source` after "decider:". `unknown` when no decider is recorded (left out of the pm/operator share) |
+| `lead_recommendation_full` | (WO-0091) the lead's recommendation as written, redacted, at most 1200 characters; needs `recommendation_source`. Required on every case whose outcome is not `no_recommendation`, unless `recommendation_recorded` is false. It must not hold a home path or an agent uid (`agent-` and 20 or more lowercase letters or digits). |
+| `recommendation_source` | (WO-0091) where the full text was found: a message ref (for example `WO-0045-fyi1`) or a repo-relative report path and section |
+| `recommendation_recorded` | (WO-0091) boolean; false when the original text could not be found, and then `lead_recommendation_full` is absent or null |
+| `contested` | (WO-0091) boolean, only on the cases WO-0087 reviewed, which all have a recommendation (never on a `no_recommendation` case); true when at least 2 of 3 independent reviewers flagged the case and cited a line of the exported tree |
 | `recommendation_outcome` | `unchanged` \| `changed_detail` (the PM added to or narrowed the recommendation) \| `overturned` \| `no_recommendation` (the source records none) |
 | `recommendation_note` | why the outcome is `no_recommendation` although options existed (for example WO-0071's "all (a)") |
 | `category` | wording_ux, stored_format, test_scope, security_boundary, cleanup_excusal, scope_cut, layout_path, failure_handling, and (WO-0080-a1) product_behavior (what the product does or shows), interface_contract (machine-read codes, tool args, mesh_status keys), write_scope (what an order may touch), operating_model (how the factory itself runs; never a candidate for autonomy). A case is never forced into a category that does not fit. |
@@ -47,6 +51,8 @@ Some cases were left out:
 | `eval_priority` | 1..N, each value once |
 | `open_question` | set while the category or meaning waits for a reviewer's answer (WO-0080 hand-back) |
 | `note` | provenance remarks |
+
+Recommendation text rule (WO-0091): a case whose outcome is not `no_recommendation` carries either a non-empty `lead_recommendation_full` with its `recommendation_source`, or `recommendation_recorded: false`. A `no_recommendation` case carries none of `lead_recommendation_full`, `recommendation_source`, `recommendation_recorded` and `contested`. The metrics count the cases recorded in full, the cases with `recommendation_recorded: false`, and `contested` true and false.
 
 Redaction rule: no absolute home path, session id, uuid, agent/pane/project uid, `%NN` pane id or person's name. The validator rejects the machine-checkable forms.
 
