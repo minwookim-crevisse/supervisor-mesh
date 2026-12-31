@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0023 — Principles P1 to P8 accepted
+- Date: 2026-12-31
+- Status: accepted (operator)
+- Context: `docs/conventions/principles.md` listed eight candidate principles, each with what it gives up, evidence from this repo or an adopting project, any outside origin, and its enforcement point. The orchestrator had advised waiting for the WO-0087 prototype before deciding P7; the operator accepted all eight now.
+- Decision: P1 to P8 are accepted as written on that date. P1 to P3 are invariants, P4 to P8 defaults.
+- Consequences: three accepted principles are not enforced by anything yet (P5, P6, P7), and P3 and P4 are enforced only in single cases. The principles file lists what each is owed; WO-0087 covers P7 and WO-0090 the rest. Until then they bind by instruction only, which P4 itself treats as the weaker form. Under DEC-0022 every one of them is re-checked when its trigger fires.
+
 ## DEC-0022 — First principle: knowledge, principles and rules are not permanent
 - Date: 2026-12-31
 - Status: accepted (operator)

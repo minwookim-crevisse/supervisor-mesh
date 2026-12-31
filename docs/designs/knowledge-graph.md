@@ -117,6 +117,7 @@ Incidents and measurements
 | I-04 | the screen-text code broke on three Claude Code releases | WO-0050, WO-0060, WO-0074 reports |
 | M-01 | 37 of 41 lead recommendations stood unchanged | WO-0080 report; limiter: only asked questions are recorded |
 | M-02 | a hard-rule router auto-accepts 32 of 41 but passes 3 of the 4 rulings that changed the recommendation | PM backtest 2026-12-31, n = 41 |
+| M-03 | a second stage of 6 frozen typed questions (3 trials, 2 models, 72 runs, 5.57M tokens) caught no further changed case by majority and sent 4 more unchanged ones up | WO-0087, branch prototype/escalation fd2409a; limiter: 2 informative positives, and the label is "the PM agreed", not "the recommendation was right" |
 
 Principle candidates
 | id | statement | inspired by | grounded in | enforced by | status |
