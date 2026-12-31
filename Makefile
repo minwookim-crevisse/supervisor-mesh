@@ -1,12 +1,12 @@
 .PHONY: check check-fast test test-fast test-slow test-tiers gc scrub formal
-check:  # the full gate: every test, both tiers
+check:  # the full gate: every test (fast tier in shards, slow tier serial)
 	scripts/audit.sh
 check-fast:  # the fast gate: the fast test tier, every other gate the same (WO-0053)
 	scripts/audit.sh --fast
 test:
 	python3 -m unittest discover -s tests -v
-test-fast:
-	python3 scripts/test_tier.py fast
+test-fast:  # the fast tier in shard processes (MESH_TEST_WORKERS overrides the worker count)
+	python3 scripts/test_tier.py fast --shards
 test-slow:  # tests that need a real process or a real timeout (marked with tests/_helpers.py slow)
 	python3 scripts/test_tier.py slow
 test-tiers:  # the test count of each tier; fast + slow = all
