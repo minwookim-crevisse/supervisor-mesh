@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0025 — mesh ships the frame and the defaults; each project fills in its own instances
+- Date: 2027-01-01
+- Status: accepted (operator)
+- Context: mesh is to serve other projects as their rules and instruments while they develop under Orca. The question was whether this repo's own knowledge (its incidents, rules and eval cases) ships to them.
+- Decision: mesh ships the frame: the work-item state machine, the verify gate, the merge criteria, the schemas and validators, the review procedure of DEC-0022, and P0 to P8 as defaults a project may review. A project's incidents, rules, eval cases and decisions are its own and are not shipped from here. A principle is accepted in a project only with an incident or measurement of that project.
+- Consequences: a project fills its graphs by three paths, in this order of cost: capture (mesh records work as it happens, no hand writing), promotion (a finding or ruling seen a second time becomes a rule candidate tied to the records that ground it, accepted only with an enforcement point or marked as judgment), and a small seed at init (verify commands, roles, protected paths). Detail: `docs/designs/mesh-on-orca.md` section 10. This repo's knowledge graph stays a worked example, not a payload.
+
 ## DEC-0024 — Agents act on the forge under a separate machine account
 - Date: 2026-12-31
 - Status: accepted (operator created the account); step 1 of 3 done 2026-12-31 (the account is a write collaborator without admin rights); the `main` rule and the host token swap are not started

@@ -43,6 +43,23 @@ A large outside corpus (for example a conference archive of about 1,570 talks) i
 | CAUSED | Incident → Rule, Incident → Decision | what an incident produced (the shift-left trail) |
 | SUPERSEDES | Decision → Decision, Principle → Principle, Rule → Rule | history |
 
+## Project-side classes (generated from a project's own records; DEC-0025)
+These exist only in a project's graph. A script writes them from the state file, the verify runs and the refusal log; nobody types them.
+| class | what one instance is | key attributes |
+|---|---|---|
+| WorkItem | one work item | id, type, role, phase, created, closed |
+| Run | one verification run mesh executed | id, item, commit, result, at |
+| Refusal | one refused call | id, code, item, at |
+| Ruling | one recorded decision of the operator or the PM (the project's EvalCase) | id, category, question, options, recommendation, ruling, decided_by |
+
+| relation | from → to | meaning |
+|---|---|---|
+| VERIFIES | Run → WorkItem | the run that judged it |
+| DEPENDS_ON | WorkItem → WorkItem | order of work |
+| FIRED | Refusal → Rule | which rule refused (one Rule node per refusal code) |
+| ON | Refusal → WorkItem, Ruling → WorkItem | what it was about |
+A project's `Rule` node also carries the ledger columns of `docs/designs/mesh-on-orca.md` section 11.
+
 ## Queries the graph must answer (each becomes a check or a report)
 1. Principles with INSPIRED_BY but no GROUNDED_IN: borrowed, not yet earned.
 2. Accepted principles with no ENFORCED_BY and no `judgment_only`: unenforced text.
