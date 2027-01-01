@@ -401,6 +401,7 @@ class D110OperatorEventProofTests(Case):
         self.hook("pane-pm", "approve /config", transcript=t)
         self.assertEqual((self.cite(), self.why()), ("event_unproven", "prompt_not_in_transcript"))
 
+    @slow("a mesh/cli.py child must record within CITE_SKEW_S 5 s of the transcript stamp (real time)")
     def test_a_second_event_from_the_same_transcript_entry_is_refused(self):
         t = self.transcript("s-pm", user("approve /config", "u-1"))
         self.hook("pane-pm", "approve /config", transcript=t)
