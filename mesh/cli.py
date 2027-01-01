@@ -11,8 +11,14 @@
     mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
     mesh graph validate DIR                            WO-0098: check DIR/knowledge/ (DIR = export's --out)
     mesh ledger validate FILE [--previous FILE]        WO-0098: the rule ledger (CSV), summary line first
-    mesh ledger convert --from MD --to CSV --columns JSON [--values JSON] [--defaults JSON]
-                                                       WO-0098: a markdown table ledger to the CSV ledger
+    mesh ledger convert --from MD --to CSV --columns MAP [--values MAP] [--defaults MAP]
+                                                       WO-0098: a markdown table ledger to the CSV ledger. A MAP is
+                                                       JSON text when it starts with `{`, else a file path (WO-0101)
+    mesh ruling record --question Q --decision D --by pm|operator --category C --reversible yes|no
+         [--option O ...] [--recommendation TEXT --recommended-by NAME --outcome O [--recommendation-short S]]
+         [--order ID] [--base-commit SHA] [--locator TEXT]
+                                                       WO-0101: append one ruling to .mesh/rulings.jsonl (the base
+                                                       commit defaults to the project's git HEAD); prints the record
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -52,8 +58,8 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import graph, identity, layers, ledger, liveness, pin, tools  # noqa: E402
-from mesh.model import CallerKind, MeshError, NotInitialized  # noqa: E402
+from mesh import git, graph, identity, layers, ledger, liveness, pin, rulings, tools  # noqa: E402
+from mesh.model import Busy, CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
 from mesh.tmux import Tmux  # noqa: E402
@@ -80,6 +86,23 @@ def _json_arg(text: str):
         return layers.parse_json(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"not JSON: {text[:40]!r}") from None
+
+
+def _map_arg(text: str):
+    """A map option of `mesh ledger convert` (WO-0101 Must 5): JSON text when its first non-blank character is `{`
+    (every map is an object), otherwise the path of a file holding that JSON. A path is never parsed as JSON text and
+    JSON text is never opened as a path; a file named with a leading `{` is given as `./{...`."""
+    if text.lstrip().startswith("{"):
+        return _json_arg(text)
+    try:
+        content = Path(text).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise argparse.ArgumentTypeError(f"not JSON text (no leading '{{') and not a readable file: {text[:80]!r} "
+                                         f"({type(exc).__name__})") from None
+    try:
+        return layers.parse_json(content)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"the file {text[:80]!r} does not hold JSON") from None
 
 
 def parser() -> argparse.ArgumentParser:
@@ -129,10 +152,59 @@ def parser() -> argparse.ArgumentParser:
     lc = lg_sub.add_parser("convert", help="a markdown table ledger to the CSV ledger; lists the rows that do not fit")
     lc.add_argument("--from", dest="source", required=True, help="the markdown file (every table row counts)")
     lc.add_argument("--to", dest="target", required=True, help="the CSV ledger to write (never overwritten)")
-    lc.add_argument("--columns", type=_json_arg, required=True, help="JSON: source header -> ledger column")
-    lc.add_argument("--values", type=_json_arg, default=None, help="JSON: ledger column -> {source value: value}")
-    lc.add_argument("--defaults", type=_json_arg, default=None, help="JSON: ledger column -> constant for empty cells")
+    maps = " (JSON text starting with '{', or a file path)"
+    lc.add_argument("--columns", type=_map_arg, required=True, help="source header -> ledger column" + maps)
+    lc.add_argument("--values", type=_map_arg, default=None, help="ledger column -> {source value: value}" + maps)
+    lc.add_argument("--defaults", type=_map_arg, default=None, help="ledger column -> constant for empty cells" + maps)
+    ru = sub.add_parser("ruling", help="WO-0101: rulings recorded when they are made (.mesh/rulings.jsonl)")
+    ru_sub = ru.add_subparsers(dest="ruling_command", required=True, metavar="<ruling command>")
+    rr = ru_sub.add_parser("record", help="append one ruling (append-only, under the state lock)")
+    rr.add_argument("--question", required=True, help="the question in neutral words, with the facts the asker had")
+    rr.add_argument("--option", dest="options", action="append", default=None, help="one option; repeat, in order")
+    rr.add_argument("--recommendation", help="the recommendation in full, as written (at most 1200 characters)")
+    rr.add_argument("--recommendation-short", dest="recommendation_short", help="a short form (default: the full text)")
+    rr.add_argument("--recommended-by", dest="recommended_by", help="who made the recommendation (a name as given)")
+    rr.add_argument("--outcome", choices=rulings.OUTCOMES[:3], help="the ruling against the recommendation")
+    rr.add_argument("--decision", required=True, help="the ruling")
+    rr.add_argument("--by", required=True, choices=rulings.DECIDERS, help="who decided (as given, not checked)")
+    rr.add_argument("--category", required=True, choices=rulings.CATEGORIES)
+    rr.add_argument("--reversible", required=True, choices=["yes", "no"])
+    rr.add_argument("--order", help="the work item (WO-NNNN), or DEC-NNNN / D<n>, if any")
+    rr.add_argument("--base-commit", dest="base_commit", help="the commit the question stands on (default: HEAD)")
+    rr.add_argument("--locator", help="where the question came up (a report or order section), added to source")
     return ap
+
+
+def ruling_command(ns: argparse.Namespace, env) -> int:
+    """`mesh ruling record`: exit 0 appended (the record on stdout), 1 refused (the problems on stdout), 2 not a mesh
+    project or the lock is busy."""
+    root = _root(env)
+    base = ns.base_commit or git.head(root, env)
+    try:
+        record = rulings.append(
+            root / ".mesh",
+            question=ns.question,
+            decision=ns.decision,
+            by=ns.by,
+            category=ns.category,
+            reversible=ns.reversible == "yes",
+            base_commit=base,
+            order=ns.order,
+            options=ns.options,
+            recommendation=ns.recommendation,
+            recommended_by=ns.recommended_by,
+            recommendation_short=ns.recommendation_short,
+            outcome=ns.outcome,
+            locator=ns.locator,
+        )
+    except rulings.RulingRefused as refused:
+        sys.stdout.write(json.dumps({"ok": False, "problems": refused.problems}, ensure_ascii=False) + "\n")
+        return 1
+    except (NotInitialized, Busy) as exc:
+        layers.log(f"ruling record: {exc}")
+        return 2
+    sys.stdout.write(json.dumps({"ok": True, "record": record}, ensure_ascii=False, sort_keys=True) + "\n")
+    return 0
 
 
 def ledger_command(ns: argparse.Namespace) -> int:
@@ -350,6 +422,8 @@ def main(argv=None, env=None) -> int:
         return graph_command(ns)
     if ns._tool == "ledger":
         return ledger_command(ns)
+    if ns._tool == "ruling":
+        return ruling_command(ns, env)
     return call_tool(ns._tool, ns, env)
 
 
