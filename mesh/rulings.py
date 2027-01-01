@@ -2,7 +2,9 @@
 
 The rules of one ruling line (tests/evals/README.md, the fields): `load`, `validate_record`, `validate`, `leaks` and
 their constants. scripts/eval_rulings.py applies exactly these (moved here from it, WO-0101 Must 3), so a project's
-`.mesh/rulings.jsonl` and this repo's eval set are checked by one copy of the rules.
+`.mesh/rulings.jsonl` and this repo's eval set are checked by one copy of the rules. Two profiles (Must 1, amended):
+`eval` (the default: an eval case, exactly the rules the script applied before the move) and `record` (a decision-time
+record: the curation fields `CURATION_FIELDS` are absent and `order` is optional; every other rule is the same).
 """
 
 from __future__ import annotations
@@ -46,6 +48,12 @@ LEAKS = {
     "pane id": re.compile(r"(?<![\w%])%\d+\b"),
 }
 
+# WO-0101 Must 1 (amended): a decision-time record is not an eval case. The curation fields are judged when a case is
+# curated, so a record never carries them, and its order is optional. Every other rule is the same in both profiles.
+PROFILES = ("eval", "record")
+CURATION_FIELDS = ("clean", "unclean_reason", "clean_check", "precedent", "eval_priority")
+RECORD_OPTIONAL = ("order",)
+
 
 def load(path: Path) -> tuple[list[dict], list[str]]:
     """Parse one JSON object per non-empty line; a bad line is a problem, not a crash."""
@@ -81,10 +89,24 @@ def leaks(record: dict) -> list[str]:
     return sorted({name for s in _strings(record) for name, rx in LEAKS.items() if rx.search(s)})
 
 
-def validate_record(r: dict) -> list[str]:
+def _profile(profile: str) -> str:
+    if profile not in PROFILES:
+        raise ValueError(f"profile {profile!r} not in {PROFILES}")
+    return profile
+
+
+def validate_record(r: dict, profile: str = "eval") -> list[str]:
+    """Problems of one line. `eval`: an eval case (tests/evals/README.md). `record`: a decision-time record, the same
+    rules without the curation fields (which must be absent) and with `order` optional."""
+    record = _profile(profile) == "record"
     rid = r.get("id") if isinstance(r.get("id"), str) else "?"
     out = []
+    if record:
+        out += [f"{rid}: {key} is a curation field; a decision-time record does not carry it"
+                for key in CURATION_FIELDS if key in r]
     for key, typ in REQUIRED.items():
+        if record and key in CURATION_FIELDS + RECORD_OPTIONAL and key not in r:
+            continue
         if key not in r:
             out.append(f"{rid}: missing {key}")
         elif not isinstance(r[key], typ) or (typ is int and isinstance(r[key], bool)):
@@ -167,12 +189,12 @@ def _recommendation_full(r: dict, rid: str, outcome) -> list[str]:
     return out
 
 
-def validate(records: list[dict]) -> list[str]:
-    out = [p for r in records for p in validate_record(r)]
+def validate(records: list[dict], profile: str = "eval") -> list[str]:
+    out = [p for r in records for p in validate_record(r, profile)]
     ids = [r.get("id") for r in records]
     out += [f"duplicate id {i}" for i in sorted({i for i in ids if ids.count(i) > 1}, key=str)]
     prios = [r.get("eval_priority") for r in records if isinstance(r.get("eval_priority"), int)]
-    if len(prios) == len(records) and sorted(prios) != list(range(1, len(records) + 1)):
+    if profile == "eval" and len(prios) == len(records) and sorted(prios) != list(range(1, len(records) + 1)):
         out.append(f"eval_priority must be exactly 1..{len(records)}, each once")
     return out
 
