@@ -8,6 +8,11 @@
     mesh liveness [--json]                             D143: one read-only liveness pass over the project's leads
     mesh liveness --once                               D143: one pass that writes events lines and sends due alerts
     mesh liveness install|uninstall [--yes] [--dry-run] D143 W8, operator only: the per-user systemd timer
+    mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
+    mesh graph validate DIR                            WO-0098: check DIR/knowledge/ (DIR = export's --out)
+    mesh ledger validate FILE [--previous FILE]        WO-0098: the rule ledger (CSV), summary line first
+    mesh ledger convert --from MD --to CSV --columns JSON [--values JSON] [--defaults JSON]
+                                                       WO-0098: a markdown table ledger to the CSV ledger
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -47,7 +52,7 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import identity, layers, liveness, pin, tools  # noqa: E402
+from mesh import graph, identity, layers, ledger, liveness, pin, tools  # noqa: E402
 from mesh.model import CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
@@ -109,7 +114,80 @@ def parser() -> argparse.ArgumentParser:
     lv.add_argument("action", nargs="?", choices=["install", "uninstall"], help="operator only: the systemd timer")
     lv.add_argument("--yes", action="store_true", help="install / uninstall for real (else print only)")
     lv.add_argument("--dry-run", dest="dry_run", action="store_true", help="print only")
+    gr = sub.add_parser("graph", help="WO-0098: a project's graph from its own records")
+    gr_sub = gr.add_subparsers(dest="graph_command", required=True, metavar="<graph command>")
+    gx = gr_sub.add_parser("export", help="write knowledge/nodes.jsonl and edges.jsonl (the input is only read)")
+    gx.add_argument("--mesh-dir", dest="mesh_dir", required=True, help="the .mesh directory (or a copy of it)")
+    gx.add_argument("--out", required=True, help="the directory knowledge/ is written under")
+    gv = gr_sub.add_parser("validate", help="schema per class, dangling edges, duplicate ids")
+    gv.add_argument("out_dir", help="the directory given to export as --out: knowledge/ under it is checked")
+    lg = sub.add_parser("ledger", help="WO-0098: the rule ledger (section 11 columns, CSV)")
+    lg_sub = lg.add_subparsers(dest="ledger_command", required=True, metavar="<ledger command>")
+    lv_ = lg_sub.add_parser("validate", help="columns, allowed values, unique ids; prints the summary line")
+    lv_.add_argument("ledger_file", help="the CSV ledger")
+    lv_.add_argument("--previous", help="the ledger before this change: ids are never deleted or reused")
+    lc = lg_sub.add_parser("convert", help="a markdown table ledger to the CSV ledger; lists the rows that do not fit")
+    lc.add_argument("--from", dest="source", required=True, help="the markdown file (every table row counts)")
+    lc.add_argument("--to", dest="target", required=True, help="the CSV ledger to write (never overwritten)")
+    lc.add_argument("--columns", type=_json_arg, required=True, help="JSON: source header -> ledger column")
+    lc.add_argument("--values", type=_json_arg, default=None, help="JSON: ledger column -> {source value: value}")
+    lc.add_argument("--defaults", type=_json_arg, default=None, help="JSON: ledger column -> constant for empty cells")
     return ap
+
+
+def ledger_command(ns: argparse.Namespace) -> int:
+    """`mesh ledger validate|convert`: exit 0 ok, 1 errors or rejected rows, 2 unusable input."""
+    if ns.ledger_command == "validate":
+        try:
+            text = Path(ns.ledger_file).read_text(encoding="utf-8")
+            previous = Path(ns.previous).read_text(encoding="utf-8") if ns.previous else None
+        except (OSError, UnicodeDecodeError) as exc:
+            layers.log(f"ledger validate: {type(exc).__name__}")
+            return 2
+        report = ledger.validate_text(text, previous)
+        sys.stdout.write("".join(line + "\n" for line in [report.summary(), *report.errors]))
+        return 1 if report.errors else 0
+    target = Path(ns.target)
+    if target.exists():
+        layers.log("ledger convert: the target exists; a ledger is never overwritten")
+        return 2
+    try:
+        result = ledger.convert(Path(ns.source).read_text(encoding="utf-8"), ns.columns, ns.values, ns.defaults)
+    except ValueError as exc:  # the converter's own fixed texts
+        layers.log(f"ledger convert: {exc}")
+        return 2
+    except OSError as exc:
+        layers.log(f"ledger convert: {type(exc).__name__}")
+        return 2
+    target.write_text(ledger.to_csv(result.rows), encoding="utf-8")
+    report = {
+        "total": result.total,
+        "converted": len(result.rows),
+        "rejected": len(result.rejected),
+        "defects": result.defect_counts(),
+        "rejected_rows": result.rejected,
+        "unmapped_columns": result.unmapped,
+    }
+    sys.stdout.write(json.dumps(report, ensure_ascii=False, sort_keys=True) + "\n")
+    return 1 if result.rejected else 0
+
+
+def graph_command(ns: argparse.Namespace) -> int:
+    """`mesh graph export|validate`: exit 0 ok, 1 invalid graph, 2 unusable input. Prints JSON on stdout."""
+    if ns.graph_command == "validate":
+        errors = graph.validate(Path(ns.out_dir) / "knowledge")
+        sys.stdout.write(json.dumps({"ok": not errors, "errors": errors}, ensure_ascii=False) + "\n")
+        return 1 if errors else 0
+    try:
+        summary = graph.export(Path(ns.mesh_dir), Path(ns.out))
+    except ValueError as exc:  # the exporter's own fixed texts
+        layers.log(f"graph export: {exc}")
+        return 2
+    except (MeshError, OSError) as exc:
+        layers.log(f"graph export: {type(exc).__name__}")
+        return 2
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, sort_keys=True) + "\n")
+    return 0
 
 
 def liveness_units(env, action: str, yes: bool, dry_run: bool) -> int:
@@ -268,6 +346,10 @@ def main(argv=None, env=None) -> int:
         if ns.action:
             return liveness_units(env, ns.action, ns.yes, ns.dry_run)
         return liveness_once(env) if ns.once else liveness_report(env, ns.as_json)
+    if ns._tool == "graph":
+        return graph_command(ns)
+    if ns._tool == "ledger":
+        return ledger_command(ns)
     return call_tool(ns._tool, ns, env)
 
 
