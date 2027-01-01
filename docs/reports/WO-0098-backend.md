@@ -125,6 +125,58 @@ The source counts were taken with jq, python and find on the copy, independently
    - Two source words were left unmapped: a generic "check", which could mean test or gate, and "generator", which has no allowed value.
 3. **The `case` column.** No source row has one, and the validator treats `case` as optional. Section 11 gives it a value (`judgment_only` when there is no case). Should it be required?
 
+The PM answered all three in R2 below; the numbers above are the first run, before R2.
+
+## Rework R2: PM rulings on the ledger (commit 54537c2)
+**Rulings** (message WO-0098-r2-1, recorded in `pm-rulings-r2.md`):
+- F1 is accepted as is.
+- A Run node stays one evidence record, and `run_logs_unlinked` stays a reported misfit.
+- The ledger schema was wrong, not the mapping: one status column mixed the decision with whether the rule is actually enforced.
+- mesh ships no value map for any project; the maps stay caller arguments.
+- `case` is optional.
+
+**Changes:**
+- **`status`** now allows proposed, accepted or removed.
+- **`enforcement_state`** is a new required column, placed right after `status`, allowing planned, claimed or confirmed:
+  - claimed: recorded as built, not seen;
+  - confirmed: seen in code or in a check.
+- **`case`** may be empty, `judgment_only` or free text. Rows without a case are counted and never fail. The summary line is now `ledger: N rows, P procedure, C no case, R removed, E errors`.
+- **Defaults:** `convert(..., defaults=)` and `--defaults JSON` take a caller map from ledger column to a constant. A default fills a cell only when it is still empty after the column and value maps. A malformed defaults map is a usage error (exit 2).
+- **Lists:** every member of an `enforced_at` list is mapped. When two source members map to the same value, that value is written once, in source order. This happened in 7 cells on the copy. The validator still rejects a value repeated inside a cell.
+- **RED then GREEN:** `r2/red.txt` is rc 1, with the new column missing; `r2/green.txt` is rc 0.
+
+**Real-data rerun** (`r2/realdata.txt`, verbatim commands). The maps exist only in the evidence directory: `r2/columns.json`, `r2/values.json`, `r2/defaults.json`.
+- **`enforcement_state`** comes from the source's current-state column, which has 9 distinct values over the 110 rows that have it:
+  - a release tag → planned: 66 rows;
+  - "existing", with or without a note → claimed: 36 rows;
+  - the confirmed word → confirmed: 4 rows.
+- **Left unmapped as unclear, so those rows are rejected:**
+  - 3 cells that combine two states (existing or confirmed, plus a release tag);
+  - 1 cell holding only a month.
+- **`status`:** the constant default `accepted`, because no table row marks a rule as removed.
+- **`enforced_at`:** mapped by the PM's list.
+
+| | count |
+|---|---|
+| total rows | 116 |
+| converted | 106 |
+| rejected | 10 |
+| rejected: the three-column table (missing kind, enforced_at, enforcement_state) | 6 |
+| rejected: not_allowed:enforcement_state (the 4 unclear cells above) | 4 |
+| procedure rows in the converted ledger | 10 |
+| rows with no case | 106 |
+| enforcement_state planned / claimed / confirmed | 66 / 36 / 4 |
+| status accepted | 106 |
+
+- **The converted ledger validates:** `ledger: 106 rows, 10 procedure, 106 no case, 0 removed, 0 errors`, rc 0.
+- **The lead re-ran the conversion** at 54537c2 with the same maps. The output is byte-identical to the worker's, and the totals and defects are the same (`lead-r2/`).
+- **Copies unchanged:** `sha256sum -c` over the copies gives rc 0.
+- **Against the PM's prediction:** the PM predicted 110 converted and 6 rejected. The difference is exactly the 4 unclear cells. They were not tuned toward the prediction.
+
+**Open for the PM:**
+1. **The 4 unclear state cells:** how to map the mixed cells and the month-only cell.
+2. **Repeated list members:** is writing a repeated mapped member once acceptable?
+
 ## Lead review
 - **Files:** every file in `git diff main` was read: `mesh/graph.py`, `mesh/ledger.py`, the CLI additions in `mesh/cli.py`, and both test files. No other existing `mesh/` module changed.
 - **Privacy scan over the whole branch diff:**
@@ -135,8 +187,14 @@ The source counts were taken with jq, python and find on the copy, independently
   
   One fixture area code that also occurs in the adopter's ids was renamed by the worker before the F4 commit.
 - **RED before GREEN for each unit:** `f1/red.txt` and `f4/red.txt` (rc 1, module missing), `f1/green.txt` and `f4/green.txt`, and `r1/red.txt` / `r1/green.txt` for the rework.
+- **Privacy scan repeated at 54537c2:**
+  - 0 characters in the adopting project's script;
+  - 0 rule-area codes;
+  - 0 of the source keys from the caller's column and value maps appear in the diff.
 
-## Gates (lead, at head 8027c36)
+## Gates (lead)
+- At head 54537c2 (R2): `python3 scripts/test_tier.py fast --shards` rc 0. `tier fast: discovered 1056, ran 1056 across 8 shards, 113.3 s wall, 602.4 CPU-s` at load1 7 before the start (`lead-r2/fast-shards.txt`). `uvx ruff check .` rc 0, `bash scripts/scrub.sh` 0 hits.
+- At head 8027c36 (before R2):
 - `python3 scripts/test_tier.py fast --shards`: rc 0. `tier fast: discovered 1051, ran 1051 across 8 shards, 94.1 s wall, 481.2 CPU-s` at load1 9 (`lead-fast-shards.txt`). The 42 new tests (test_mesh_graph, test_mesh_ledger) are all fast tier.
 - `uvx ruff check .`: All checks passed, rc 0.
 - `bash scripts/scrub.sh`: 0 hits, rc 0.
@@ -144,6 +202,8 @@ The source counts were taken with jq, python and find on the copy, independently
 
 ## Commits (`git log --oneline main..wo-0098-project-graph`, plus this report's commit)
 ```
+54537c2 feat(ledger): status split into decision and enforcement_state; case optional and counted (WO-0098 R2)
+d8cae2c docs: WO-0098 backend report - project graph exporter and rule ledger, real-data counts, open rulings
 8027c36 fix(graph): mesh graph validate takes the directory export wrote to (WO-0098 R1)
 ca13137 feat(ledger): the rule ledger as data, its validator and a markdown converter (WO-0098 F4)
 0ed3cc3 feat(graph): export a project's graph from its own records, with a validator (WO-0098 F1)
