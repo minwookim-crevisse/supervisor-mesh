@@ -8,6 +8,8 @@
     mesh liveness [--json]                             D143: one read-only liveness pass over the project's leads
     mesh liveness --once                               D143: one pass that writes events lines and sends due alerts
     mesh liveness install|uninstall [--yes] [--dry-run] D143 W8, operator only: the per-user systemd timer
+    mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
+    mesh graph validate DIR                            WO-0098: check knowledge/nodes.jsonl and edges.jsonl in DIR
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -47,7 +49,7 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import identity, layers, liveness, pin, tools  # noqa: E402
+from mesh import graph, identity, layers, liveness, pin, tools  # noqa: E402
 from mesh.model import CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
@@ -109,7 +111,32 @@ def parser() -> argparse.ArgumentParser:
     lv.add_argument("action", nargs="?", choices=["install", "uninstall"], help="operator only: the systemd timer")
     lv.add_argument("--yes", action="store_true", help="install / uninstall for real (else print only)")
     lv.add_argument("--dry-run", dest="dry_run", action="store_true", help="print only")
+    gr = sub.add_parser("graph", help="WO-0098: a project's graph from its own records")
+    gr_sub = gr.add_subparsers(dest="graph_command", required=True, metavar="<graph command>")
+    gx = gr_sub.add_parser("export", help="write knowledge/nodes.jsonl and edges.jsonl (the input is only read)")
+    gx.add_argument("--mesh-dir", dest="mesh_dir", required=True, help="the .mesh directory (or a copy of it)")
+    gx.add_argument("--out", required=True, help="the directory knowledge/ is written under")
+    gv = gr_sub.add_parser("validate", help="schema per class, dangling edges, duplicate ids")
+    gv.add_argument("knowledge_dir", help="the directory holding nodes.jsonl and edges.jsonl")
     return ap
+
+
+def graph_command(ns: argparse.Namespace) -> int:
+    """`mesh graph export|validate`: exit 0 ok, 1 invalid graph, 2 unusable input. Prints JSON on stdout."""
+    if ns.graph_command == "validate":
+        errors = graph.validate(Path(ns.knowledge_dir))
+        sys.stdout.write(json.dumps({"ok": not errors, "errors": errors}, ensure_ascii=False) + "\n")
+        return 1 if errors else 0
+    try:
+        summary = graph.export(Path(ns.mesh_dir), Path(ns.out))
+    except ValueError as exc:  # the exporter's own fixed texts
+        layers.log(f"graph export: {exc}")
+        return 2
+    except (MeshError, OSError) as exc:
+        layers.log(f"graph export: {type(exc).__name__}")
+        return 2
+    sys.stdout.write(json.dumps(summary, ensure_ascii=False, sort_keys=True) + "\n")
+    return 0
 
 
 def liveness_units(env, action: str, yes: bool, dry_run: bool) -> int:
@@ -268,6 +295,8 @@ def main(argv=None, env=None) -> int:
         if ns.action:
             return liveness_units(env, ns.action, ns.yes, ns.dry_run)
         return liveness_once(env) if ns.once else liveness_report(env, ns.as_json)
+    if ns._tool == "graph":
+        return graph_command(ns)
     return call_tool(ns._tool, ns, env)
 
 
