@@ -68,5 +68,21 @@ class NeutralHelpersTests(unittest.TestCase):
         self.assertEqual(imported_modules("status") & SEVEN, set())
 
 
+class ViewWithoutPaneModulesTests(unittest.TestCase):
+    """Survey C2: the project view is pure; the pane facts it shows arrive as plain values in its Snapshot."""
+
+    def test_view_imports_neither_pin_nor_projmux(self):
+        self.assertEqual(imported_modules("view") & SEVEN, set())
+
+    def test_the_snapshot_carries_plain_pane_facts(self):
+        from dataclasses import fields
+
+        from mesh import view
+
+        names = {f.name for f in fields(view.Snapshot)}
+        self.assertTrue({"pm", "pm_offline", "windows", "readiness"} <= names, names)
+        self.assertNotIn("agents", names)
+
+
 if __name__ == "__main__":
     unittest.main()

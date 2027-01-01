@@ -526,11 +526,13 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         except ProjmuxUnavailable:
             session = None  # a diagnostic: `unknown`, never a refusal
         live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)
+    answer = agents if isinstance(agents, tuple) else None
     return view.Snapshot(
         caller=caller,
         doc=doc,
         live=live,
-        agents=agents if isinstance(agents, tuple) else None,
+        pm=(uid, running),
+        pm_offline=pin.offline_uid(doc, answer),
         companions=companions.present(_home(ctx.env), ctx.root) if ctx.root else {},
         launcher=init.launcher_health(ctx.root, PLUGIN_ROOT) if ctx.root else "missing",
         events=tuple(ctx.store.operator_events()) if doc is not None else (),
@@ -546,7 +548,18 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
         liveness=_liveness(ctx, doc, live, agents if isinstance(agents, tuple) else None),
         liveness_units=liveness.units_installed(ctx.root, ctx.env) if ctx.root and doc is not None else None,
+        windows=_windows(answer),
+        readiness=projmux._TRANSIENT[0],  # D128 (Q5): the projmux readiness-timeout refusal
     )
+
+
+def _windows(agents: tuple[Agent, ...] | None) -> dict[str, str]:
+    """D128: agent uid -> its window uid, from the one agents answer (the first agent of a uid that has one)."""
+    out: dict[str, str] = {}
+    for a in agents or ():
+        if a.window_uid:
+            out.setdefault(a.uid, a.window_uid)
+    return out
 
 
 def _agent_facts(agents: tuple[Agent, ...]) -> tuple[host.AgentFact, ...]:
