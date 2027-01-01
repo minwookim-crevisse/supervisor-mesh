@@ -44,6 +44,6 @@ Generated from records, one page: what changed since the last release by work it
 `/supervisor-mesh:merge-policy` (operator-only) installs and checks the mechanism in a project: creates `develop`, writes the criteria file and the gate workflow from templates, sets the forge rules it can set, prints the ones only the operator can set, and reports drift between the criteria file and the forge. It carries no rules of conduct in prose.
 
 ## Open
-- Forge enforcement of "only the operator merges into `main`" needs an agent identity separate from the operator's account. Until then the harness enforces it, as DEC-0017 does today.
+- Forge enforcement of "only the operator merges into `main`" needs an agent identity separate from the operator's account. Until then the harness enforces it, as DEC-0017 does today. Adopted as DEC-0024 (2026-12-31): the account is a write collaborator without admin rights; `main` has no rule it cannot satisfy yet and the host still holds the operator's token.
 - Projects whose forge minutes are metered need a local gate runner whose result an agent cannot forge; not designed.
 - The fast tier needs WO-0053 first: the unit suite takes about ten minutes today, mostly real-time waits.

@@ -3,6 +3,13 @@
 > Single owner: the Orchestrator writes this. Others propose via their report file.
 > This log OUTRANKS every other doc on conflict. Newest decision wins.
 
+## DEC-0024 — Agents act on the forge under a separate machine account
+- Date: 2026-12-31
+- Status: accepted (operator created the account); step 1 of 3 done 2026-12-31 (the account is a write collaborator without admin rights); the `main` rule and the host token swap are not started
+- Context: DEC-0021 puts the operator's approval at the merge into `main`. Under one OS user an agent can use any credential on the development host, and on that date the host held only the operator's own token, with admin rights on the repository. So the forge could not tell an agent from the operator.
+- Decision: agents push and open requests as a separate machine account that has write access and no admin rights. The operator's account is the only one whose approval lets a change into `main`.
+- Consequences: the boundary holds only when three things are true together: the machine account is a collaborator, `main` has a rule the machine account cannot satisfy or bypass by itself, and the operator's token is no longer on the development host. The third step is done last, after the develop flow and the fast gate exist (WO-0082, WO-0053); done first it would stop all shipping. Each step is the operator's own action. Until all three hold, DEC-0017 stays in force (approval typed in the Ship pane).
+
 ## DEC-0023 — Principles P1 to P8 accepted
 - Date: 2026-12-31
 - Status: accepted (operator)
