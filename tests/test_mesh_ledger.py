@@ -25,7 +25,8 @@ GOOD = {
     "on_violation": "refuse",
     "grounded_in": "DEC-0003",
     "case": "refund 5 of 10 passes; refund 11 of 10 is refused",
-    "status": "confirmed",
+    "status": "accepted",
+    "enforcement_state": "confirmed",
     "class": "A",
     "review_trigger": "a new payment provider",
 }
@@ -69,21 +70,44 @@ VALUES = {
     "kind": {"C": "constraint", "D": "definition"},
     "enforced_at": {"fn": "function", "check": "gate", "manual": "procedure"},
     "on_violation": {"stop": "refuse"},
+    "enforcement_state": {"always": "confirmed"},
 }
+DEFAULTS = {"status": "accepted"}
+WHEN = {**COLUMNS, "When": "enforcement_state"}
 
 
 class ValidatorTests(unittest.TestCase):
     def check(self, text, previous=None):
         return ledger.validate_text(text, previous)
 
-    def test_a_good_ledger_passes_and_the_summary_counts_procedure(self):
-        text = csv_text([GOOD, row(id="BR-PAY-2", enforced_at="procedure", case="judgment_only", on_violation="")])
+    def test_a_good_ledger_passes_and_the_summary_counts_procedure_and_no_case(self):
+        text = csv_text(
+            [
+                GOOD,
+                row(id="BR-PAY-2", enforced_at="procedure", case="judgment_only", on_violation=""),
+                row(id="BR-PAY-3", case=""),  # a row taken over from an existing ledger: no case, not a failure
+            ]
+        )
         report = self.check(text)
         self.assertEqual(report.errors, [])
-        self.assertEqual(report.rows, 2)
-        self.assertEqual(report.procedure, 1)
-        self.assertIn("2 rows", report.summary())
-        self.assertIn("1 procedure", report.summary())
+        self.assertEqual((report.rows, report.procedure, report.no_case), (3, 1, 1))
+        self.assertEqual(report.summary(), "ledger: 3 rows, 1 procedure, 1 no case, 0 removed, 0 errors")
+
+    def test_status_is_the_decision_and_enforcement_state_is_separate_and_required(self):
+        self.assertEqual(ledger.COLUMNS.index("enforcement_state"), ledger.COLUMNS.index("status") + 1)
+        self.assertIn("enforcement_state", ledger.REQUIRED)
+        for status in ("proposed", "accepted", "removed"):
+            self.assertEqual(self.check(csv_text([row(status=status)])).errors, [], status)
+        for state in ("planned", "claimed", "confirmed"):
+            self.assertEqual(self.check(csv_text([row(enforcement_state=state)])).errors, [], state)
+        self.assertTrue(self.check(csv_text([row(status="confirmed")])).errors)  # a state, not a decision
+        self.assertTrue(self.check(csv_text([row(enforcement_state="accepted")])).errors)
+        errors = self.check(csv_text([row(enforcement_state="")])).errors
+        self.assertTrue(any("enforcement_state" in e for e in errors), errors)
+
+    def test_case_may_be_empty_judgment_only_or_free_text(self):
+        for case in ("", "judgment_only", "input 1 passes; input 2 is refused"):
+            self.assertEqual(self.check(csv_text([row(case=case)])).errors, [], case)
 
     def test_no_grounded_in_or_no_enforced_at_fails(self):
         for column in ("grounded_in", "enforced_at"):
@@ -148,15 +172,15 @@ class ConverterTests(unittest.TestCase):
 
     def test_fitting_rows_convert_and_the_rest_are_listed_with_their_defect(self):
         result = self.convert()
-        self.assertEqual(result.rows, [])  # no source column is mapped to status: every row lacks it
+        self.assertEqual(result.rows, [])  # nothing gives status or enforcement_state: every row lacks them
         self.assertEqual(result.total, 8)  # every table row is accounted for
         self.assertEqual(len(result.rows) + len(result.rejected), result.total)
 
     def test_defects_by_kind(self):
-        columns = {**COLUMNS, "When": "status"}
-        values = {**VALUES, "status": {"always": "confirmed"}}
-        result = self.convert(columns, values)
+        result = ledger.convert(MD, WHEN, VALUES, DEFAULTS)
         self.assertEqual([r["id"] for r in result.rows], ["BR-PAY-1", "BR-PAY-2"])
+        self.assertEqual([r["status"] for r in result.rows], ["accepted", "accepted"])  # the caller's constant
+        self.assertEqual([r["enforcement_state"] for r in result.rows], ["confirmed", "confirmed"])
         self.assertEqual(result.rows[0]["enforced_at"], "function;gate")
         self.assertEqual(result.rows[1]["on_violation"], "")  # a dash is an empty cell
         self.assertEqual(result.rows[1]["enforced_at"], "procedure")
@@ -166,21 +190,51 @@ class ConverterTests(unittest.TestCase):
         self.assertEqual(by_line[10], ["cell_count"])
         self.assertEqual(by_line[11], ["duplicate_id"])
         self.assertEqual(by_line[12], ["not_allowed:enforced_at"])
-        self.assertEqual(sorted(by_line[18]), ["missing:enforced_at", "missing:kind", "missing:status"])
+        self.assertEqual(by_line[18], ["missing:enforced_at", "missing:enforcement_state", "missing:kind"])
         self.assertEqual(
             result.defect_counts(),
-            {"cell_count": 1, "duplicate_id": 1, "missing:enforced_at": 1, "missing:grounded_in": 1,
-             "missing:kind": 1, "missing:status": 1, "not_allowed:enforced_at": 1, "not_allowed:kind": 1},
+            {"cell_count": 1, "duplicate_id": 1, "missing:enforced_at": 1, "missing:enforcement_state": 1,
+             "missing:grounded_in": 1, "missing:kind": 1, "not_allowed:enforced_at": 1, "not_allowed:kind": 1},
         )  # fmt: skip
+
+    def test_a_default_fills_only_an_empty_cell_and_a_mapped_value_wins(self):
+        md = (
+            "| No | Rule | Kind | Where | Basis | State | Note |\n|---|---|---|---|---|---|---|\n"
+            "| BR-NET-1 | One. | C | fn | DEC-0001 | always | |\n"
+            "| BR-NET-2 | Two. | C | fn | DEC-0002 | always | gone |\n"
+        )
+        columns = {"No": "id", "Rule": "statement", "Kind": "kind", "Where": "enforced_at", "Basis": "grounded_in",
+                   "State": "enforcement_state", "Note": "status"}  # fmt: skip
+        values = {**VALUES, "status": {"gone": "removed"}}
+        result = ledger.convert(md, columns, values, DEFAULTS)
+        self.assertEqual([r["status"] for r in result.rows], ["accepted", "removed"])
+        self.assertEqual(result.rejected, [])
+
+    def test_every_list_member_is_mapped(self):
+        md = (
+            "| No | Rule | Kind | Where | Basis | State |\n|---|---|---|---|---|---|\n"
+            "| BR-NET-1 | One. | C | fn, manual, check | DEC-0001 | always |\n"
+            "| BR-NET-2 | Two. | C | fn, gen | DEC-0002 | always |\n"
+            "| BR-NET-3 | Three. | C | fn, lint | DEC-0003 | always |\n"
+        )
+        columns = {"No": "id", "Rule": "statement", "Kind": "kind", "Where": "enforced_at", "Basis": "grounded_in",
+                   "State": "enforcement_state"}  # fmt: skip
+        values = {**VALUES, "enforced_at": {**VALUES["enforced_at"], "gen": "function"}}
+        result = ledger.convert(md, columns, values, DEFAULTS)
+        self.assertEqual([r["enforced_at"] for r in result.rows], ["function;procedure;gate", "function"])
+        self.assertEqual(result.rejected, [{"line": 5, "defects": ["not_allowed:enforced_at"]}])  # lint: no guess
+
+    def test_a_bad_defaults_map_is_a_usage_error(self):
+        for defaults in ({"owner": "x"}, {"status": 1}, {"id": "BR-NET-1"}, ["status"]):
+            with self.subTest(defaults=defaults), self.assertRaises(ValueError):
+                ledger.convert(MD, WHEN, VALUES, defaults)
 
     def test_unmapped_source_columns_are_reported(self):
         result = self.convert()
         self.assertEqual(result.unmapped, ["When"])
 
     def test_an_escaped_pipe_stays_in_the_cell(self):
-        columns = {**COLUMNS, "When": "status"}
-        values = {**VALUES, "status": {"always": "confirmed"}}
-        rejected = {r["line"]: r for r in self.convert(columns, values).rejected}
+        rejected = {r["line"]: r for r in ledger.convert(MD, WHEN, VALUES, DEFAULTS).rejected}
         self.assertNotIn("cell_count", rejected[8]["defects"])
 
     def test_without_a_value_map_values_are_taken_verbatim(self):
@@ -195,9 +249,7 @@ class ConverterTests(unittest.TestCase):
                 ledger.convert(MD, columns, None)
 
     def test_the_output_validates(self):
-        columns = {**COLUMNS, "When": "status"}
-        values = {**VALUES, "status": {"always": "confirmed"}}
-        text = ledger.to_csv(self.convert(columns, values).rows)
+        text = ledger.to_csv(ledger.convert(MD, WHEN, VALUES, DEFAULTS).rows)
         self.assertEqual(ledger.validate_text(text).errors, [])
         self.assertEqual(text.splitlines()[0], ",".join(ledger.COLUMNS))
 
@@ -227,9 +279,9 @@ class CliTests(unittest.TestCase):
         src = self.tmp / "rules.md"
         src.write_text(MD, encoding="utf-8")
         out = self.tmp / "rules.csv"
-        cols = json.dumps({**COLUMNS, "When": "status"})
-        vals = json.dumps({**VALUES, "status": {"always": "confirmed"}})
-        done = self.cli("ledger", "convert", "--from", str(src), "--to", str(out), "--columns", cols, "--values", vals)
+        cols, vals, defs = json.dumps(WHEN), json.dumps(VALUES), json.dumps(DEFAULTS)
+        args = ["--from", str(src), "--to", str(out), "--columns", cols, "--values", vals, "--defaults", defs]
+        done = self.cli("ledger", "convert", *args)
         self.assertEqual(done.returncode, 1, done.stderr)  # some rows do not fit
         report = json.loads(done.stdout)
         self.assertEqual((report["converted"], report["rejected"]), (2, 6))

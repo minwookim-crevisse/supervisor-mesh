@@ -5,19 +5,26 @@ spreadsheet, in a code host's file view and with `column -s, -t`; a statement ma
 the csv module quotes them losslessly (a markdown table would need hand-rolled pipe escaping to parse back); stdlib
 `csv` reads and writes it. A list cell (`enforced_at`) separates its values with `;`.
 
-    validate_text(text, previous=None)   -> Report: errors, rows, procedure, removed, summary()
-    convert(markdown, columns, values)   -> Converted: rows, rejected (line + defects), unmapped source columns
+    validate_text(text, previous=None)   -> Report: errors, rows, procedure, no_case, removed, summary()
+    convert(markdown, columns, values=None, defaults=None)
+                                         -> Converted: rows, rejected (line + defects), unmapped source columns
     to_csv(rows)                         -> the ledger text
+
+Columns: `status` is the decision (proposed, accepted, removed); `enforcement_state`, right after it, is whether the
+rule is actually held (planned; claimed = recorded as built, not seen; confirmed = seen in code or in a check). Both
+are required. `case` is optional: empty, `judgment_only` or free text.
 
 Rules of the validator: the header is exactly the columns; `REQUIRED` cells are non-empty (a row with no
 `grounded_in` or no `enforced_at` fails); values are in `ALLOWED`; ids match `BR-<area>-<n>` and are unique; with the
 previous ledger, every previous id is still there and a removed id stays removed (ids are never reused).
-`procedure` (nothing checks it) passes and is counted in the summary line.
+`procedure` (nothing checks it) passes and is counted in the summary line; so is a row with no case, which never fails.
 
 The converter maps source headers to ledger columns with the caller's column map and, optionally, source values to
-allowed values with the caller's value map (column -> {source value: ledger value}). It never guesses: a value with no
-mapping is taken verbatim and validated; a row that does not fit is listed with its defects, never dropped. Every row
-of every table in the markdown counts. An empty cell, `-` or a dash is empty.
+allowed values with the caller's value map (column -> {source value: ledger value}; in a list column each member is
+mapped, and a member mapped to a value already in the cell is not repeated). The caller's defaults map (column ->
+constant) fills a cell that is still empty after mapping, for a column the source does not carry. mesh ships no map.
+It never guesses: a value with no mapping is taken verbatim and validated; a row that does not fit is listed with its
+defects, never dropped. Every row of every table in the markdown counts. An empty cell, `-` or a dash is empty.
 """
 
 from __future__ import annotations
@@ -36,15 +43,17 @@ COLUMNS = (
     "grounded_in",
     "case",
     "status",
+    "enforcement_state",
     "class",
     "review_trigger",
 )
-REQUIRED = ("id", "statement", "kind", "enforced_at", "grounded_in", "status")
+REQUIRED = ("id", "statement", "kind", "enforced_at", "grounded_in", "status", "enforcement_state")
 ALLOWED = {
     "kind": ("definition", "constraint", "guardrail", "display"),
     "enforced_at": ("function", "action_check", "store", "query", "test", "gate", "hook", "forge_rule", "procedure"),
     "on_violation": ("refuse", "exception", "show"),
-    "status": ("proposed", "confirmed", "removed"),
+    "status": ("proposed", "accepted", "removed"),
+    "enforcement_state": ("planned", "claimed", "confirmed"),
     "class": ("A", "B", "C"),
 }
 LIST_COLUMNS = ("enforced_at",)
@@ -80,11 +89,13 @@ class Report:
     errors: list[str] = field(default_factory=list)
     rows: int = 0
     procedure: int = 0
+    no_case: int = 0
     removed: int = 0
 
     def summary(self) -> str:
         return (
-            f"ledger: {self.rows} rows, {self.procedure} procedure, {self.removed} removed, {len(self.errors)} errors"
+            f"ledger: {self.rows} rows, {self.procedure} procedure, {self.no_case} no case, {self.removed} removed, "
+            f"{len(self.errors)} errors"
         )
 
 
@@ -128,6 +139,8 @@ def validate_text(text: str, previous: str | None = None) -> Report:
         seen.setdefault(rid, row["status"].strip())
         if "procedure" in _values("enforced_at", row["enforced_at"].strip()):
             report.procedure += 1
+        if not row["case"].strip():
+            report.no_case += 1
         if row["status"].strip() == "removed":
             report.removed += 1
     if previous is not None:
@@ -190,7 +203,7 @@ class Converted:
         return dict(sorted(counts.items()))
 
 
-def _check_maps(columns: object, values: object) -> None:
+def _check_maps(columns: object, values: object, defaults: object) -> None:
     if not isinstance(columns, dict) or not columns:
         raise ValueError("the column map is a non-empty object: source header -> ledger column")
     targets = list(columns.values())
@@ -198,6 +211,11 @@ def _check_maps(columns: object, values: object) -> None:
         raise ValueError(f"the column map names ledger columns only: {list(COLUMNS)}")
     if len(set(targets)) != len(targets):
         raise ValueError("the column map names a ledger column twice")
+    if defaults is not None and (
+        not isinstance(defaults, dict)
+        or any(c not in COLUMNS or c == "id" or not isinstance(v, str) for c, v in defaults.items())
+    ):
+        raise ValueError("the defaults map is an object: ledger column (not id) -> constant string")
     if values is None:
         return
     if not isinstance(values, dict) or any(c not in COLUMNS or not isinstance(m, dict) for c, m in values.items()):
@@ -210,15 +228,16 @@ def _map_cell(column: str, cell: str, values: dict) -> str:
     cell = "" if cell.strip() in EMPTY else cell.strip()
     table = values.get(column, {})
     if column in LIST_COLUMNS and cell:
-        parts = [p.strip() for p in re.split(r"[,;]", cell) if p.strip()]
-        return ";".join(table.get(p, p) for p in parts)
+        mapped = [table.get(p.strip(), p.strip()) for p in re.split(r"[,;]", cell) if p.strip()]
+        return ";".join(dict.fromkeys(mapped))  # every member, each value once, in source order
     return table.get(cell, cell)
 
 
-def convert(markdown: str, columns: dict, values: dict | None = None) -> Converted:
-    """ValueError for an unusable column or value map; otherwise every table row converts or is rejected."""
-    _check_maps(columns, values)
+def convert(markdown: str, columns: dict, values: dict | None = None, defaults: dict | None = None) -> Converted:
+    """ValueError for an unusable column, value or defaults map; otherwise every table row converts or is rejected."""
+    _check_maps(columns, values, defaults)
     values = values or {}
+    defaults = defaults or {}
     rows: list[dict[str, str]] = []
     rejected: list[dict] = []
     unmapped: list[str] = []
@@ -235,6 +254,8 @@ def convert(markdown: str, columns: dict, values: dict | None = None) -> Convert
         for h, cell in zip(header, cells):
             if h in columns:
                 row[columns[h]] = _map_cell(columns[h], cell, values)
+        for column, constant in defaults.items():
+            row[column] = row[column] or constant
         defects = row_defects(row)
         rid = row["id"]
         if rid and rid in seen:

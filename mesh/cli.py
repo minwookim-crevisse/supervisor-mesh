@@ -11,7 +11,7 @@
     mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
     mesh graph validate DIR                            WO-0098: check DIR/knowledge/ (DIR = export's --out)
     mesh ledger validate FILE [--previous FILE]        WO-0098: the rule ledger (CSV), summary line first
-    mesh ledger convert --from MD --to CSV --columns JSON [--values JSON]
+    mesh ledger convert --from MD --to CSV --columns JSON [--values JSON] [--defaults JSON]
                                                        WO-0098: a markdown table ledger to the CSV ledger
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
@@ -131,6 +131,7 @@ def parser() -> argparse.ArgumentParser:
     lc.add_argument("--to", dest="target", required=True, help="the CSV ledger to write (never overwritten)")
     lc.add_argument("--columns", type=_json_arg, required=True, help="JSON: source header -> ledger column")
     lc.add_argument("--values", type=_json_arg, default=None, help="JSON: ledger column -> {source value: value}")
+    lc.add_argument("--defaults", type=_json_arg, default=None, help="JSON: ledger column -> constant for empty cells")
     return ap
 
 
@@ -151,7 +152,7 @@ def ledger_command(ns: argparse.Namespace) -> int:
         layers.log("ledger convert: the target exists; a ledger is never overwritten")
         return 2
     try:
-        result = ledger.convert(Path(ns.source).read_text(encoding="utf-8"), ns.columns, ns.values)
+        result = ledger.convert(Path(ns.source).read_text(encoding="utf-8"), ns.columns, ns.values, ns.defaults)
     except ValueError as exc:  # the converter's own fixed texts
         layers.log(f"ledger convert: {exc}")
         return 2
