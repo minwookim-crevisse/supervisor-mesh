@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 RULE = "─" * 60
+PANE_VAR = "PMX_INTERNAL_ACTIVATION_PANE_UID"  # identity.PANE_VAR as a literal (no pane-layer import needed)
 
 FAKE = r"""#!__PYTHON__
 import json, os, sys
