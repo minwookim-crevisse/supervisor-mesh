@@ -442,10 +442,12 @@ def _pin(ctx: Context, caller: Caller, repin) -> None:
 
 
 def event_prover(ctx: Context) -> layers.Prover | None:
-    """D123: the cite-time transcript proof for this project (None without a root: a candidate stays unproven)."""
-    if ctx.root is None:
+    """D123: the cite-time transcript proof for this project, over the host's live session (None without a root or
+    without a live session, as under the null host: a candidate stays unproven)."""
+    live_session = ctx.host.live_session
+    if ctx.root is None or live_session is None:
         return None
-    return layers.transcript_prover(ctx.root, ctx.env, (ctx.pmx or Projmux(ctx.env)).claude_session)
+    return layers.transcript_prover(ctx.root, ctx.env, live_session)
 
 
 def _pm_popup(ctx: Context) -> Callable[[list[str], Mapping[str, str], float], bool]:

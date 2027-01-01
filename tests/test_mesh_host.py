@@ -204,6 +204,24 @@ class HostSkeletonTests(unittest.TestCase):
         for reason in ("registration-readiness-lease-timeout", "no-such-agent", None, ""):
             self.assertEqual(ph.transient(reason), projmux.transient(reason), reason)
 
+    def test_the_lead_facts_live_in_the_adapter(self):
+        """C5c: `facts.py` imports no pane module; the projmux half of the provider is the adapter's."""
+        from mesh import facts, host_projmux
+
+        self.assertEqual(imported_modules("facts") & SEVEN, set())
+        self.assertFalse(hasattr(facts, "projmux_facts"))
+        self.assertTrue(callable(host_projmux.projmux_facts))
+
+    def test_the_event_prover_comes_from_the_host(self):
+        """D123 through the host's live_session: the null host has none, so a candidate event stays unproven."""
+        from _mesh_fakes import projmux_host
+
+        from mesh import tools
+
+        self.assertIsNone(tools.event_prover(tools.Context.for_project(self.root, self.env)))
+        ph = projmux_host(self.env)
+        self.assertIsNotNone(tools.event_prover(tools.Context.for_project(self.root, self.env, host=ph)))
+
     def test_null_host_reads_answer(self):
         from mesh import tools
 
