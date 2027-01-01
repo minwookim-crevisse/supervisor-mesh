@@ -59,7 +59,7 @@ Not stated in the pages read, to confirm at install: whether "require review fro
 
 **Install order (each step is the operator's own act)**
 1. Done 2026-12-31: the agent account is a write collaborator.
-2. The fast gate runs as a workflow on requests into `develop` and `main` (WO-0096).
+2. Done 2027-01-01: the fast gate runs as a workflow on requests into `develop` and `main` (WO-0096). First run green in 61 s; check name `fast gate`.
 3. `develop` exists; its rule requires a request and the fast-gate check, no approval.
 4. The `main` rule: a request, one approval, stale approvals dismissed, approval of the last push, the fast-gate check, no force push, no deletion; bypass as above.
 5. Last: the development host holds the agent account's token and no longer the operator's.
