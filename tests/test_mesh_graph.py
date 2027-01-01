@@ -380,10 +380,11 @@ class CliTests(GraphCase):
         done = self.cli("graph", "export", "--mesh-dir", str(self.mesh), "--out", str(out))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["nodes"]["WorkItem"], 3)
-        ok = self.cli("graph", "validate", str(out / "knowledge"))
+        ok = self.cli("graph", "validate", str(out))  # the same directory export was given as --out
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        self.assertEqual(json.loads(ok.stdout), {"ok": True, "errors": []})
         (out / "knowledge" / "edges.jsonl").write_text('{"from":"x","rel":"ON","to":"y"}\n', encoding="utf-8")
-        bad = self.cli("graph", "validate", str(out / "knowledge"))
+        bad = self.cli("graph", "validate", str(out))
         self.assertEqual(bad.returncode, 1)
         self.assertIn("dangling", bad.stdout)
 

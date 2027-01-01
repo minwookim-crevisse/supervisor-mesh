@@ -9,7 +9,7 @@
     mesh liveness --once                               D143: one pass that writes events lines and sends due alerts
     mesh liveness install|uninstall [--yes] [--dry-run] D143 W8, operator only: the per-user systemd timer
     mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
-    mesh graph validate DIR                            WO-0098: check knowledge/nodes.jsonl and edges.jsonl in DIR
+    mesh graph validate DIR                            WO-0098: check DIR/knowledge/ (DIR = export's --out)
     mesh ledger validate FILE [--previous FILE]        WO-0098: the rule ledger (CSV), summary line first
     mesh ledger convert --from MD --to CSV --columns JSON [--values JSON]
                                                        WO-0098: a markdown table ledger to the CSV ledger
@@ -120,7 +120,7 @@ def parser() -> argparse.ArgumentParser:
     gx.add_argument("--mesh-dir", dest="mesh_dir", required=True, help="the .mesh directory (or a copy of it)")
     gx.add_argument("--out", required=True, help="the directory knowledge/ is written under")
     gv = gr_sub.add_parser("validate", help="schema per class, dangling edges, duplicate ids")
-    gv.add_argument("knowledge_dir", help="the directory holding nodes.jsonl and edges.jsonl")
+    gv.add_argument("out_dir", help="the directory given to export as --out: knowledge/ under it is checked")
     lg = sub.add_parser("ledger", help="WO-0098: the rule ledger (section 11 columns, CSV)")
     lg_sub = lg.add_subparsers(dest="ledger_command", required=True, metavar="<ledger command>")
     lv_ = lg_sub.add_parser("validate", help="columns, allowed values, unique ids; prints the summary line")
@@ -174,7 +174,7 @@ def ledger_command(ns: argparse.Namespace) -> int:
 def graph_command(ns: argparse.Namespace) -> int:
     """`mesh graph export|validate`: exit 0 ok, 1 invalid graph, 2 unusable input. Prints JSON on stdout."""
     if ns.graph_command == "validate":
-        errors = graph.validate(Path(ns.knowledge_dir))
+        errors = graph.validate(Path(ns.out_dir) / "knowledge")
         sys.stdout.write(json.dumps({"ok": not errors, "errors": errors}, ensure_ascii=False) + "\n")
         return 1 if errors else 0
     try:
