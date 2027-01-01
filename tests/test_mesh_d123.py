@@ -253,9 +253,9 @@ class HookTests(D123Case):
     def test_the_hook_no_longer_reads_the_transcript_or_retries(self):
         import inspect
 
-        from mesh import cli
+        from mesh import host_projmux  # the hook body (moved from cli.record_event, WO-0107 c9)
 
-        src = inspect.getsource(cli.record_event)
+        src = inspect.getsource(host_projmux.record_event)
         self.assertNotIn("prompt_proof", src)
         self.assertFalse(hasattr(layers, "prompt_proof"))
 
