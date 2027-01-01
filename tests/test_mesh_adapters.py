@@ -14,7 +14,7 @@ from _mesh_fakes import Fakes
 sys.path.insert(0, str(ROOT))
 from test_mesh_state import doc_of, item_in  # noqa: E402
 
-from mesh import facts, host_projmux, identity, projmux, runner, tools  # noqa: E402
+from mesh import facts, host_projmux, identity, projmux, runner  # noqa: E402
 from mesh.model import (  # noqa: E402
     NO_FACTS,
     Attempt,

@@ -17,10 +17,9 @@ from typing import Callable, Mapping
 from . import identity, layers, liveness, pane, pin, projmux, status
 from .host import AgentFact, Delivery, FactsProvider, Observation, Popup
 from .model import NO_FACTS, Caller, CallerKind, Config, Doc, Fact, Facts, LeadAgent, LivenessConfig, MeshError, Request
-from .store import Store
-from .tmux import TmuxFailed, valid_pane_id
 from .projmux import Agent, Projmux, ProjmuxUnavailable
-from .tmux import Tmux
+from .store import Store
+from .tmux import Tmux, TmuxFailed, valid_pane_id
 
 
 # ---------------------------------------------------------------- the caller (D82, moved from tools.py)

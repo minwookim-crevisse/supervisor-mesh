@@ -15,8 +15,8 @@ import os
 import re
 from pathlib import Path
 
-from .model import ActionKind, Config, Doc, Item, Phase
 from .host import AgentFact, CwdRule, cwd_matches, instant
+from .model import ActionKind, Config, Doc, Item, Phase
 
 ACTIVE = (Phase.RUNNING, Phase.VERIFYING)
 _WILD = re.compile(r"[*?\[]")
