@@ -477,5 +477,23 @@ class D116TmuxTargetTests(PaneCase):
         self.assertEqual(out.data["error"]["code"], "pane_aborted", out.data)
         self.assertEqual(len(self.clears()), 1)
 
+
+# ================================================================ D97: a proposal is approved only by naming its id
+# (moved from tests/test_mesh_review_w5.py, WO-0107 T3)
+class D97ProposalApprovalNamesTheIdTests(PaneCase):
+    def test_an_approval_must_name_the_proposal_id_as_a_whole_token(self):
+        proposed = self.pc("/compact keep the plan", propose=True)
+        pid = proposed.data["proposal"]["id"]
+        self.assertRegex(pid, r"^P-\d+$")
+        self.refused(self.pc("/compact keep the plan", self.event("yes, do it")), "event_not_bound")
+        self.pc("/compact keep the plan", propose=True)
+        pid = self.store.read().doc.proposals and max(self.store.read().doc.proposals.values(), key=lambda p: p.seq).id
+        self.refused(self.pc("/compact keep the plan", self.event(f"ok {pid}0")), "event_not_bound")  # longer token
+        self.pc("/compact keep the plan", propose=True)
+        pid = max(self.store.read().doc.proposals.values(), key=lambda p: p.seq).id
+        done = self.pc("/compact keep the plan", self.event(f"{pid} \uc2b9\uc778"))
+        self.assertTrue(done.ok, done.data)
+        self.assertEqual(done.data["receipt"]["via"], "proposal")
+
 if __name__ == "__main__":
     unittest.main()

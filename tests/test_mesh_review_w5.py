@@ -22,7 +22,6 @@ from pathlib import Path
 
 from _helpers import ROOT, slow
 from _mesh_fakes import Fakes, parse_caller, pin_pm, projmux_host, prompt_payload, work_order
-from test_mesh_pane import PaneCase
 from test_mesh_state import (
     BACKEND,
     CFG,
@@ -35,7 +34,7 @@ from test_mesh_state import (
 )
 
 sys.path.insert(0, str(ROOT))
-from mesh import identity, init, layers, tools  # noqa: E402
+from mesh import init, layers, tools  # noqa: E402
 from mesh.model import (  # noqa: E402
     Command,
     Config,
@@ -208,22 +207,6 @@ def _is_sys(node) -> bool:
 
 
 # ================================================================ step 2: operator binding semantics
-class D97ProposalApprovalNamesTheIdTests(PaneCase):
-    def test_an_approval_must_name_the_proposal_id_as_a_whole_token(self):
-        proposed = self.pc("/compact keep the plan", propose=True)
-        pid = proposed.data["proposal"]["id"]
-        self.assertRegex(pid, r"^P-\d+$")
-        self.refused(self.pc("/compact keep the plan", self.event("yes, do it")), "event_not_bound")
-        self.pc("/compact keep the plan", propose=True)
-        pid = self.store.read().doc.proposals and max(self.store.read().doc.proposals.values(), key=lambda p: p.seq).id
-        self.refused(self.pc("/compact keep the plan", self.event(f"ok {pid}0")), "event_not_bound")  # longer token
-        self.pc("/compact keep the plan", propose=True)
-        pid = max(self.store.read().doc.proposals.values(), key=lambda p: p.seq).id
-        done = self.pc("/compact keep the plan", self.event(f"{pid} \uc2b9\uc778"))
-        self.assertTrue(done.ok, done.data)
-        self.assertEqual(done.data["receipt"]["via"], "proposal")
-
-
 class D98OverrideNamesTheItemTests(unittest.TestCase):
     def facts(self, text, n=3):
         return Facts(operator_event=EventFact(OperatorEvent(f"ev-{n:06d}", n, "t", text, "pm-uid")))
@@ -332,6 +315,8 @@ class D96ProcAncestryTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_the_claude_pid_must_be_a_near_ancestor(self):
+        from mesh import identity
+
         proc = self.proc({40: (30, "python3"), 30: (20, "sh"), 20: (10, "claude"), 10: (1, "bash"), 1: (0, "init")})
         self.assertTrue(identity.descends_from(40, 20, proc_root=proc))
         self.assertFalse(identity.descends_from(40, 99, proc_root=proc))
@@ -340,6 +325,8 @@ class D96ProcAncestryTests(unittest.TestCase):
         self.assertFalse(identity.descends_from(40, 20, proc_root=Path(self._tmp.name) / "missing"))
 
     def test_the_real_proc_sees_the_parent(self):
+        from mesh import identity
+
         self.assertTrue(identity.descends_from(os.getpid(), os.getppid()))
 
 
@@ -494,7 +481,7 @@ from test_mesh_state import contract, item_in  # noqa: E402
 from test_mesh_verify import FactsCase, py, toml_commands  # noqa: E402
 from test_mesh_wire import WireCase  # noqa: E402
 
-from mesh import defaults, projmux, store, verify  # noqa: E402
+from mesh import defaults, store, verify  # noqa: E402
 from mesh.model import Applied, RunStatus, Scope, VerifyArgs  # noqa: E402
 
 
@@ -642,6 +629,8 @@ class D93DispatchRetryTests(WireCase):
         self.assertEqual(len(self.refs()), 4)
 
     def test_the_transient_match_is_conservative(self):
+        from mesh import projmux
+
         for reason in (
             "readiness-timeout",
             "route-stale",
