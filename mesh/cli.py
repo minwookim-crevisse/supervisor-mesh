@@ -60,8 +60,8 @@ if __name__ == "__main__":
 from mesh import git, graph, host, layers, ledger, rulings, tools  # noqa: E402
 from mesh.model import Busy, MeshError, NotInitialized  # noqa: E402
 
-try:
-    from mesh import host_projmux  # noqa: E402
+try:  # `import a.b`, not `from a import b`: with the file absent only this form raises ModuleNotFoundError
+    import mesh.host_projmux as host_projmux  # noqa: E402
 except ModuleNotFoundError as exc:  # design D-4: ONLY the adapter itself being absent selects the null host
     if exc.name != "mesh.host_projmux":
         raise  # the adapter is present but broken (a pane module missing): fail at start, never a silent null host

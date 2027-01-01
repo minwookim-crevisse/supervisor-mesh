@@ -322,20 +322,12 @@ class HostSkeletonTests(unittest.TestCase):
         self.assertEqual(imported_modules("host") & (SEVEN | {"host_projmux"}), set())
 
 
-_ENTRY = """import sys
-sys.path.insert(0, sys.argv[1])
-for name in sys.argv[3:]:
-    sys.modules[name] = None  # the import of this module halts: the adapter (or a pane module) is absent
-from mesh import {module}
-sys.exit({module}.main({args}))
-"""
-
-
 class EntryPointHostSelectionTests(unittest.TestCase):
     """Design 2.5 / D-4 and PM condition 2: an entry point selects the null host ONLY when the adapter module itself is
-    absent, says so in one stderr line (nothing on stdout, nothing in state), and otherwise fails loudly."""
+    absent, says so in one stderr line (nothing on stdout, nothing in state), and otherwise fails loudly. Each entry
+    point runs as the plugin runs it (`python3 <plugin>/mesh/<entry>.py`) from a copy of mesh/ with files deleted."""
 
-    ABSENT = ("mesh.host_projmux",)
+    ABSENT = ("host_projmux",)
 
     def setUp(self):
         import tempfile
@@ -357,12 +349,18 @@ class EntryPointHostSelectionTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def entry(self, module: str, args: str, absent=ABSENT, stdin: str = ""):
+    def entry(self, module: str, args: list[str], absent=ABSENT, stdin: str = ""):
+        import shutil
         import subprocess
 
-        code = _ENTRY.format(module=module, args=args)
+        plugin = Path(self._tmp.name) / ("plugin-" + "-".join(absent))
+        if not plugin.exists():
+            (plugin / "mesh").mkdir(parents=True)
+            for path in (ROOT / "mesh").glob("*.py"):
+                if path.stem not in absent:
+                    shutil.copy2(path, plugin / "mesh" / path.name)
         return subprocess.run(
-            [sys.executable, "-c", code, str(ROOT), "-", *absent],
+            [sys.executable, str(plugin / "mesh" / f"{module}.py"), *args],
             input=stdin, capture_output=True, text=True, env=self.env, cwd=str(self.root), timeout=60,
         )  # fmt: skip
 
@@ -382,7 +380,7 @@ class EntryPointHostSelectionTests(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work_new", "arguments": {
                 "goal": "g", "done_criteria": ["c"], "role": "backend", "type": "feature"}}},
         ]  # fmt: skip
-        proc = self.entry("mcp_server", "", stdin="".join(json.dumps(m) + "\n" for m in lines))
+        proc = self.entry("mcp_server", [], stdin="".join(json.dumps(m) + "\n" for m in lines))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assert_one_notice(proc.stderr)
         replies = [json.loads(line) for line in proc.stdout.splitlines()]
@@ -396,12 +394,12 @@ class EntryPointHostSelectionTests(unittest.TestCase):
     def test_the_cli_runs_a_tool_with_the_null_host_and_says_so_once(self):
         import json
 
-        proc = self.entry("cli", '["work_list"]')
+        proc = self.entry("cli", ["work_list"])
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assert_one_notice(proc.stderr)
         self.assertTrue(json.loads(proc.stdout)["ok"])
-        proc = self.entry("cli", '["work_new", "--goal", "g", "--role", "backend", "--type", "feature", '
-                                 '"--done-criteria", \'["c"]\']')  # fmt: skip
+        proc = self.entry("cli", ["work_new", "--goal", "g", "--role", "backend", "--type", "feature",
+                                  "--done-criteria", '["c"]'])  # fmt: skip
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assert_one_notice(proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["error"]["reason"], "unknown_caller")
@@ -410,7 +408,7 @@ class EntryPointHostSelectionTests(unittest.TestCase):
         """PM ruling D-1."""
         before = self.mesh_files()
         payload = '{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "approve"}'
-        proc = self.entry("cli", '["event", "record", "--source", "terminal"]', stdin=payload)
+        proc = self.entry("cli", ["event", "record", "--source", "terminal"], stdin=payload)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout, "")
         self.assert_one_notice(proc.stderr)
@@ -419,7 +417,7 @@ class EntryPointHostSelectionTests(unittest.TestCase):
     def test_liveness_prints_one_line_and_exits_2_without_the_adapter(self):
         """PM ruling D-1: a usage exit, no refusal code."""
         before = self.mesh_files()
-        for args in ('["liveness"]', '["liveness", "--once"]', '["liveness", "install"]'):
+        for args in (["liveness"], ["liveness", "--once"], ["liveness", "install"]):
             proc = self.entry("cli", args)
             self.assertEqual(proc.returncode, 2, (args, proc.stderr))
             self.assertEqual(proc.stdout, "", args)
@@ -429,8 +427,8 @@ class EntryPointHostSelectionTests(unittest.TestCase):
     def test_an_adapter_present_but_broken_fails_loudly(self):
         """D-4: only the adapter module itself being absent selects the null host; a missing pane module under a
         present adapter is a broken install and fails at start."""
-        for module, args in (("cli", '["work_list"]'), ("mcp_server", "")):
-            proc = self.entry(module, args, absent=("mesh.projmux",))
+        for module, args in (("cli", ["work_list"]), ("mcp_server", [])):
+            proc = self.entry(module, args, absent=("projmux",))
             self.assertNotEqual(proc.returncode, 0, module)
             self.assertIn("Error", proc.stderr, module)
             self.assertNotIn(host.NULL_HOST_NOTICE, proc.stderr, module)
