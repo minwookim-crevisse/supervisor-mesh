@@ -322,5 +322,125 @@ class HostSkeletonTests(unittest.TestCase):
         self.assertEqual(imported_modules("host") & (SEVEN | {"host_projmux"}), set())
 
 
+_ENTRY = """import sys
+sys.path.insert(0, sys.argv[1])
+for name in sys.argv[3:]:
+    sys.modules[name] = None  # the import of this module halts: the adapter (or a pane module) is absent
+from mesh import {module}
+sys.exit({module}.main({args}))
+"""
+
+
+class EntryPointHostSelectionTests(unittest.TestCase):
+    """Design 2.5 / D-4 and PM condition 2: an entry point selects the null host ONLY when the adapter module itself is
+    absent, says so in one stderr line (nothing on stdout, nothing in state), and otherwise fails loudly."""
+
+    ABSENT = ("mesh.host_projmux",)
+
+    def setUp(self):
+        import tempfile
+
+        from mesh.store import Store
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proj"
+        self.root.mkdir()
+        (Path(self._tmp.name) / "home").mkdir()
+        self.env = {
+            "HOME": str(Path(self._tmp.name) / "home"),
+            "PATH": "/nonexistent",
+            "CLAUDE_PROJECT_DIR": str(self.root),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        Store(self.root / ".mesh").create()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def entry(self, module: str, args: str, absent=ABSENT, stdin: str = ""):
+        import subprocess
+
+        code = _ENTRY.format(module=module, args=args)
+        return subprocess.run(
+            [sys.executable, "-c", code, str(ROOT), "-", *absent],
+            input=stdin, capture_output=True, text=True, env=self.env, cwd=str(self.root), timeout=60,
+        )  # fmt: skip
+
+    def mesh_files(self) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in sorted((self.root / ".mesh").rglob("*")) if p.is_file()}
+
+    def assert_one_notice(self, err: str):
+        self.assertEqual(err.splitlines(), [f"supervisor-mesh: {host.NULL_HOST_NOTICE}"], err)
+
+    def test_the_mcp_server_starts_with_the_null_host_and_says_so_once(self):
+        import json
+
+        lines = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "work_list", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work_new", "arguments": {
+                "goal": "g", "done_criteria": ["c"], "role": "backend", "type": "feature"}}},
+        ]  # fmt: skip
+        proc = self.entry("mcp_server", "", stdin="".join(json.dumps(m) + "\n" for m in lines))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_one_notice(proc.stderr)
+        replies = [json.loads(line) for line in proc.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4])
+        self.assertEqual(len(replies[1]["result"]["tools"]), 11)
+        self.assertFalse(replies[2]["result"]["isError"])
+        refused = replies[3]["result"]
+        self.assertTrue(refused["isError"])
+        self.assertEqual(refused["structuredContent"]["error"]["reason"], "unknown_caller")
+
+    def test_the_cli_runs_a_tool_with_the_null_host_and_says_so_once(self):
+        import json
+
+        proc = self.entry("cli", '["work_list"]')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_one_notice(proc.stderr)
+        self.assertTrue(json.loads(proc.stdout)["ok"])
+        proc = self.entry("cli", '["work_new", "--goal", "g", "--role", "backend", "--type", "feature", '
+                                 '"--done-criteria", \'["c"]\']')  # fmt: skip
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assert_one_notice(proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["error"]["reason"], "unknown_caller")
+
+    def test_the_hook_records_nothing_and_exits_0_without_the_adapter(self):
+        """PM ruling D-1."""
+        before = self.mesh_files()
+        payload = '{"hook_event_name": "UserPromptSubmit", "session_id": "s", "prompt": "approve"}'
+        proc = self.entry("cli", '["event", "record", "--source", "terminal"]', stdin=payload)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assert_one_notice(proc.stderr)
+        self.assertEqual(self.mesh_files(), before)
+
+    def test_liveness_prints_one_line_and_exits_2_without_the_adapter(self):
+        """PM ruling D-1: a usage exit, no refusal code."""
+        before = self.mesh_files()
+        for args in ('["liveness"]', '["liveness", "--once"]', '["liveness", "install"]'):
+            proc = self.entry("cli", args)
+            self.assertEqual(proc.returncode, 2, (args, proc.stderr))
+            self.assertEqual(proc.stdout, "", args)
+            self.assert_one_notice(proc.stderr)
+        self.assertEqual(self.mesh_files(), before)
+
+    def test_an_adapter_present_but_broken_fails_loudly(self):
+        """D-4: only the adapter module itself being absent selects the null host; a missing pane module under a
+        present adapter is a broken install and fails at start."""
+        for module, args in (("cli", '["work_list"]'), ("mcp_server", "")):
+            proc = self.entry(module, args, absent=("mesh.projmux",))
+            self.assertNotEqual(proc.returncode, 0, module)
+            self.assertIn("Error", proc.stderr, module)
+            self.assertNotIn(host.NULL_HOST_NOTICE, proc.stderr, module)
+
+    def test_the_selection_lives_in_the_entry_points(self):
+        """Never in the core: no core module names the adapter (checked above); both entry points guard it."""
+        for name in ("cli", "mcp_server"):
+            text = (ROOT / "mesh" / f"{name}.py").read_text(encoding="utf-8")
+            self.assertTrue('exc.name != "mesh.host_projmux"' in text, name)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -57,12 +57,27 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import git, graph, host_projmux, layers, ledger, rulings, tools  # noqa: E402
+from mesh import git, graph, host, layers, ledger, rulings, tools  # noqa: E402
 from mesh.model import Busy, MeshError, NotInitialized  # noqa: E402
+
+try:
+    from mesh import host_projmux  # noqa: E402
+except ModuleNotFoundError as exc:  # design D-4: ONLY the adapter itself being absent selects the null host
+    if exc.name != "mesh.host_projmux":
+        raise  # the adapter is present but broken (a pane module missing): fail at start, never a silent null host
+    host_projmux = None
 
 
 def _root(env) -> Path:
     return Path(env.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+
+
+def _host(env) -> tools.Host:
+    """The host of this process (design 2.5): the projmux adapter, or the null host, said once on stderr."""
+    if host_projmux is None:
+        layers.log(host.NULL_HOST_NOTICE)
+        return tools.NULL_HOST
+    return host_projmux.ProjmuxHost(env)
 
 
 def _plain(tp) -> str:
@@ -258,18 +273,30 @@ def graph_command(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _no_adapter(code: int) -> int:
+    """PM ruling D-1: a pane-only command without the adapter says so once on stderr and does nothing."""
+    layers.log(host.NULL_HOST_NOTICE)
+    return code
+
+
 def liveness_units(env, action: str, yes: bool, dry_run: bool) -> int:
-    """D143 W8 (the body is the adapter's: `host_projmux.liveness_units`)."""
+    """D143 W8 (the body is the adapter's: `host_projmux.liveness_units`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
     return host_projmux.liveness_units(_root(env), env, action, yes, dry_run)
 
 
 def liveness_once(env) -> int:
-    """D143 W5 (the body is the adapter's: `host_projmux.liveness_once`)."""
+    """D143 W5 (the body is the adapter's: `host_projmux.liveness_once`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
     return host_projmux.liveness_once(_root(env), env)
 
 
 def liveness_report(env, as_json: bool) -> int:
-    """D143 W3 (the body is the adapter's: `host_projmux.liveness_report`)."""
+    """D143 W3 (the body is the adapter's: `host_projmux.liveness_report`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
     return host_projmux.liveness_report(_root(env), env, as_json)
 
 
@@ -282,7 +309,7 @@ def call_tool(name: str, ns: argparse.Namespace, env) -> int:
         value = getattr(ns, f.name, None)
         if value is not None:
             args[f.name] = value
-    ctx = tools.Context.for_project(_root(env), env, host=host_projmux.ProjmuxHost(env))
+    ctx = tools.Context.for_project(_root(env), env, host=_host(env))
     result = tools.call(ctx, name, args)
     sys.stdout.write(json.dumps(result.data, ensure_ascii=False, separators=(",", ":")) + "\n")
     return 0 if result.ok else 1
@@ -294,7 +321,10 @@ operator_prompt = layers.operator_prompt
 
 
 def record_event(env, stdin) -> int:
-    """The section-9a hook (see the module docstring); the body is the adapter's (`host_projmux.record_event`)."""
+    """The section-9a hook (see the module docstring); the body is the adapter's (`host_projmux.record_event`).
+    Without the adapter it records nothing and exits 0 (the hook never blocks the prompt), after the one line."""
+    if host_projmux is None:
+        return _no_adapter(0)
     return host_projmux.record_event(_root(env), env, stdin)
 
 

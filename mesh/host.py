@@ -105,6 +105,9 @@ class Observation:
 FactsProvider = Callable[[frozenset[Fact], Doc, Request, Config], Facts]
 Popup = Callable[[list[str], Mapping[str, str], float], bool]
 NO_ADAPTER = "this context has no project root or projmux adapter"  # the text `tools._adapters` raises today
+NULL_HOST_NOTICE = (  # PM condition 2: the one stderr line an entry point writes when it selects the null host
+    "no pane layer (the projmux adapter is absent): null host, reads answer and every write is refused"
+)
 
 
 class Host(Protocol):

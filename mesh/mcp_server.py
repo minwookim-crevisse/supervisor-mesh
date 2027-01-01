@@ -29,7 +29,14 @@ from typing import Any, BinaryIO, TextIO  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import host_projmux, layers, tools  # noqa: E402
+from mesh import host, layers, tools  # noqa: E402
+
+try:
+    from mesh import host_projmux  # noqa: E402
+except ModuleNotFoundError as exc:  # design D-4: ONLY the adapter itself being absent selects the null host
+    if exc.name != "mesh.host_projmux":
+        raise  # the adapter is present but broken (a pane module missing): fail at start, never a silent null host
+    host_projmux = None
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
@@ -161,7 +168,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
     writer = claim_stdout()
-    ctx = tools.Context.for_project(root, os.environ, host=host_projmux.ProjmuxHost(os.environ))
+    if host_projmux is None:  # design 2.5: the null host, said once on stderr (PM condition 2)
+        layers.log(host.NULL_HOST_NOTICE)
+        chosen = tools.NULL_HOST
+    else:
+        chosen = host_projmux.ProjmuxHost(os.environ)
+    ctx = tools.Context.for_project(root, os.environ, host=chosen)
     serve(sys.stdin.buffer, writer, ctx)
     return 0
 
