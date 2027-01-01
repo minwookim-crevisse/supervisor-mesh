@@ -148,6 +148,62 @@ class HostSkeletonTests(unittest.TestCase):
             self.assertEqual(null.data["error"]["rule"], "unknown_caller", name)
         self.assertEqual(null.data["error"]["reason"], "caller_not_pm")
 
+    def refused_as_today(self, name: str, args: dict) -> dict:
+        """One write through the null host (its own resolver), byte-equal to the same write by an injected
+        `Caller.unknown` through the projmux host (today's unknown caller, the adapter present)."""
+        from _mesh_fakes import projmux_host
+
+        from mesh import tools
+        from mesh.model import Caller
+
+        null = tools.call(tools.Context.for_project(self.root, self.env, clock=lambda: "t"), name, args)
+        today_ctx = tools.Context.for_project(
+            self.root, self.env, clock=lambda: "t", caller=Caller.unknown, host=projmux_host(self.env)
+        )
+        today = tools.call(today_ctx, name, args)
+        self.assertFalse(null.ok, name)
+        self.assertEqual(null.data, today.data, name)
+        return null.data["error"]
+
+    def test_null_host_work_tools_are_refused_unknown_caller(self):
+        """state.py:376-379: the work verbs refuse an unknown caller; work_dispatch reaches that refusal because
+        `_adapters` fails only for a missing root, never for a missing pane layer."""
+        new = {"goal": "g", "done_criteria": ["c"], "role": "backend", "type": "feature"}
+        for name, args in (
+            ("work_new", new),
+            ("work_transition", {"item_id": "WO-0001", "verb": "ready"}),
+            ("work_dispatch", {"item_id": "WO-0001"}),
+        ):
+            err = self.refused_as_today(name, args)
+            self.assertEqual((err["reason"], err["rule"]), ("unknown_caller", "unknown_caller"), name)
+
+    def test_null_host_pm_tools_are_refused_caller_not_pm(self):
+        for name, args in (
+            ("mesh_init", {"apply": True, "plan_id": "p"}),
+            ("tracker_render", {}),
+            ("companions_install", {"event_id": "E-1"}),
+        ):
+            err = self.refused_as_today(name, args)
+            self.assertEqual((err["reason"], err["rule"]), ("caller_not_pm", "unknown_caller"), name)
+
+    def test_the_projmux_host_delivers_and_classifies_through_projmux(self):
+        from _mesh_fakes import projmux_host
+
+        sends = []
+
+        class Pmx:
+            def send(self, target, source, text, ref):
+                sends.append((target, source, text, ref))
+                return projmux.Sent(False, 1, "registration-readiness-lease-timeout", "refused")
+
+        ph = projmux_host(self.env)
+        ph.pmx = Pmx()
+        got = ph.deliver("t-uid", None, "text", "mesh-WO-0001-d1")
+        self.assertEqual(got, host.Delivery(False, 1, "registration-readiness-lease-timeout"))
+        self.assertEqual(sends, [("t-uid", None, "text", "mesh-WO-0001-d1")])
+        for reason in ("registration-readiness-lease-timeout", "no-such-agent", None, ""):
+            self.assertEqual(ph.transient(reason), projmux.transient(reason), reason)
+
     def test_null_host_reads_answer(self):
         from mesh import tools
 

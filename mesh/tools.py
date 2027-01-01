@@ -43,7 +43,7 @@ from . import (
     view,
 )
 from .engine import Engine
-from .host import NULL_HOST, AgentFact, Host
+from .host import NO_ADAPTER, NULL_HOST, AgentFact, Host
 from .model import (
     ITEM_ID_PATTERN,
     ROLE_PATTERN,
@@ -426,7 +426,7 @@ def _pin_check(ctx: Context, caller: Caller):
         caller.agent_uid,
         refuse=refuse,
         prove=prove,
-        agents=lambda: _adapters(ctx)[1].agents(),
+        agents=lambda: _root_and_pmx(ctx)[1].agents(),
         confirm=lambda: _confirm(ctx, caller, "mesh_init"),
     )
 
@@ -695,7 +695,7 @@ def work_new(ctx: Context, args: NewArgs) -> dict:
     "pm",
 )
 def work_dispatch(ctx: Context, args: DispatchArgs) -> dict:
-    root, pmx = _adapters(ctx)
+    root, _ = _adapters(ctx)
     item = ctx.store.read().doc.items.get(args.item_id)
     if item is not None and ctx.caller().kind is CallerKind.PM:
         order = dispatch.work_order_path(item)
@@ -752,13 +752,13 @@ def recover(ctx: Context) -> None:
     if ctx.caller().kind is not CallerKind.PM:
         return
     layers.recover_attempting(ctx.store)
-    if ctx.root is not None and ctx.pmx is not None:
+    if ctx.root is not None and ctx.host.panes:
         replay_dispatches(ctx)
     ctx.engine.drain(ctx.clock())
 
 
 def _send_order(ctx: Context, item: Item, action) -> dict:
-    root, pmx = _adapters(ctx)
+    root, host = _adapters(ctx)
     payload = action.payload
     text = dispatch.compose(item, root, payload["message_ref"], git.durable_root(root, ctx.env))  # WO-0063 D2
     why = None
@@ -773,7 +773,7 @@ def _send_order(ctx: Context, item: Item, action) -> dict:
     attempts = view.attempt_log(action)
 
     def attempt(n: int):  # D93: every attempt is recorded on the pending action before the next one
-        sent = pmx.send(payload["target_uid"], payload.get("source_uid") or None, text, payload["message_ref"])
+        sent = host.deliver(payload["target_uid"], payload.get("source_uid") or None, text, payload["message_ref"])
         attempts.append("delivered" if sent.delivered else sent.reason or f"exit {sent.code}")
         actions.annotate(ctx.store, item.id, action.action_id, {"attempts": ",".join(attempts)}, done=sent.delivered)
         return sent
@@ -781,7 +781,7 @@ def _send_order(ctx: Context, item: Item, action) -> dict:
     outcomes = layers.retry(
         attempt,
         retries=cfg.dispatch_retry,
-        transient=lambda s: not s.delivered and projmux.transient(s.reason),
+        transient=lambda s: not s.delivered and host.transient(s.reason),
         backoff_s=cfg.dispatch_backoff_s,
     )
     return {
@@ -799,10 +799,20 @@ def config_or_defaults(ctx: Context) -> Config:
         return Config()
 
 
-def _adapters(ctx: Context) -> tuple[Path, Projmux]:
+def _adapters(ctx: Context) -> tuple[Path, Host]:
+    """The project root and the host that delivers the order. Fails only without a root: a host without a pane layer
+    (the null host) is asked anyway, so an unknown caller reaches its refusal first."""
+    if ctx.root is None:
+        raise MeshError(NO_ADAPTER)
+    return ctx.root, ctx.host
+
+
+def _root_and_pmx(ctx: Context) -> tuple[Path, Projmux]:
+    """WO-0107 interim (until the pin check and pane_command move behind the host): the projmux adapter they drive."""
     if ctx.root is None or ctx.pmx is None:
-        raise MeshError("this context has no project root or projmux adapter")
+        raise MeshError(NO_ADAPTER)
     return ctx.root, ctx.pmx
+
 
 
 @tool(
@@ -855,7 +865,7 @@ def tracker_render(ctx: Context, args: RenderArgs) -> dict:
     "pm",
 )
 def pane_command(ctx: Context, args: PaneCommandArgs) -> dict:
-    root, pmx = _adapters(ctx)
+    root, pmx = _root_and_pmx(ctx)
     caller = ctx.caller()
     pc = pane.PaneCommand(
         ctx.store,
