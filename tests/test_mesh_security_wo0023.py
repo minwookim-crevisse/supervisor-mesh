@@ -21,7 +21,7 @@ from dataclasses import replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/: importable as tests.<module> from the repo root too
-from _helpers import ROOT  # noqa: E402
+from _helpers import ROOT, slow  # noqa: E402
 from _mesh_fakes import Fakes  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
@@ -33,6 +33,11 @@ CLI = ROOT / "mesh" / "cli.py"
 SERVER = ROOT / "mesh" / "mcp_server.py"
 NOT_A_PID = 9_999_991  # above pid_max: never an ancestor
 NEW = {"goal": "g", "done_criteria": ["x"], "role": "backend", "type": "feature"}
+
+
+# WO-0053: the slow-tier reason of every test that shows the confirm popup
+POPUP = "the fake tmux popup runs the real mesh/confirm.py helper process (or waits out a real confirm timeout)"
+GENEROUS_S = 30  # WO-0053: the confirm timeout when the verdict is not a timeout
 
 
 class Case(unittest.TestCase):
@@ -279,6 +284,7 @@ class D109PmPinTests(Case):
         plan = self.tool(pane, "mesh_init", {"stack": "none"})["plan_id"]
         return self.tool(pane, "mesh_init", {"stack": "none", "apply": True, "plan_id": plan})
 
+    @slow(POPUP)
     def test_d114_a_re_pin_event_then_a_confirmed_mesh_init_apply_moves_the_pin(self):
         self.new_pm()
         self.re_pin_prompt()
@@ -306,6 +312,7 @@ class D109PmPinTests(Case):
         self.assertEqual(out["error"]["reason"], "caller_not_pm", out)
         self.assertEqual(self.doc().pm_uid, "pm-uid")
 
+    @slow(POPUP)
     def test_d114_refused_without_a_confirmed_code(self):
         for popup in ("none", "wrong"):
             self.fakes.set(agents=[], panes=[])
@@ -394,6 +401,7 @@ class D110OperatorEventProofTests(Case):
         self.hook("pane-pm", "approve /config", transcript=t)
         self.assertEqual((self.cite(), self.why()), ("event_unproven", "prompt_not_in_transcript"))
 
+    @slow("a mesh/cli.py child must record within CITE_SKEW_S 5 s of the transcript stamp (real time)")
     def test_a_second_event_from_the_same_transcript_entry_is_refused(self):
         t = self.transcript("s-pm", user("approve /config", "u-1"))
         self.hook("pane-pm", "approve /config", transcript=t)
@@ -609,7 +617,7 @@ class D113ConfirmationTests(Case):
         self.fakes.agent("pm-uid", "pm", self.root, pane="pane-pm", tmux_id="%1")
         self.fakes.agent("be-uid", "backend", self.root, pane="pane-be", tmux_id="%2")
         self.pin(session="s-pm")
-        self.store.config_path.write_text("[confirm]\ntimeout_s = 2\n")
+        self.store.config_path.write_text(f"[confirm]\ntimeout_s = {GENEROUS_S}\n")
 
     def ctx(self):
         from mesh.model import Caller
@@ -638,19 +646,23 @@ class D113ConfirmationTests(Case):
         ev = self.event("please run companions_install")
         return self.tools.call(self.ctx(), "companions_install", {"event_id": ev.id})
 
+    @slow(POPUP)
     def test_companions_install_runs_only_after_the_right_code(self):
         out = self.install("right")
         self.assertTrue(out.ok, out.data)
         self.assertTrue(self.fakes.calls("claude", "plugin", "install"))
         self.assert_code_nowhere(json.dumps(out.data))
 
+    @slow(POPUP)
     def test_no_code_a_wrong_code_or_a_timeout_is_refused_and_nothing_runs(self):
+        self.store.config_path.write_text("[confirm]\ntimeout_s = 2\n")  # the never case IS the timeout
         for popup in ("none", "wrong", "never"):
             out = self.install(popup)
             self.assertEqual(out.data["error"]["reason"], "confirm_failed", (popup, out.data))
             self.assertEqual(self.fakes.calls("claude", "plugin", "install"), [], popup)
         self.assertEqual(len(self.fakes.calls("tmux", "-L", "projmux", "display-popup")), 3)
 
+    @slow(POPUP)
     def test_each_confirmation_has_a_fresh_code_and_it_is_in_no_argv(self):
         self.fakes.set(popup="right")
         for _ in range(2):
@@ -665,11 +677,13 @@ class D113ConfirmationTests(Case):
                 self.assertFalse(any(code in a for a in argv))
         self.assert_code_nowhere()
 
+    @slow(POPUP)
     def test_the_popup_is_shown_on_the_pm_panes_client(self):
         self.install("right")
         popup = self.fakes.calls("tmux", "-L", "projmux", "display-popup")[0]
         self.assertIn("%1", popup)  # the PM pane, never the lead's
 
+    @slow(POPUP)
     def test_a_privileged_pane_command_needs_the_code_and_an_ordinary_one_does_not(self):
         self.fakes.set(popup="none")
         ev = self.event("type /config into backend")
@@ -687,6 +701,7 @@ class D113ConfirmationTests(Case):
         self.assertEqual(self.fakes.load()["tmux"]["%2"]["submitted"], ["/status", "/config"])
         self.assert_code_nowhere(json.dumps(out.data))
 
+    @slow(POPUP)
     def test_an_override_needs_the_code(self):
         from mesh.model import Caller
 

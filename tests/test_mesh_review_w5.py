@@ -20,7 +20,7 @@ import unittest
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import Fakes, parse_caller, pin_pm, prompt_payload, work_order
 from test_mesh_pane import PaneCase
 from test_mesh_state import (
@@ -528,6 +528,7 @@ class D91VerifyPrepareTests(FactsCase):
         self.assertIn("environment", out.refusal.detail)
         self.assertFalse(marker.exists())
 
+    @slow("a real 1 s prepare timeout on a sleeping command")
     def test_a_prepare_timeout_is_killed_and_is_a_prepare_failure(self):
         work = self.commit_file("feature.txt", "done\n")
         self.config(self.prepare("import time; time.sleep(60)", timeout_s=1) + toml_commands(py("pass")))

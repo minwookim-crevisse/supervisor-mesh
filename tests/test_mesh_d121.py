@@ -20,12 +20,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 
 sys.path.insert(0, str(ROOT))
 from mesh import layers  # noqa: E402
 
 DIR_VAR = "MESH_CONFIRM_DIR"
+GENEROUS_S = 30  # WO-0053: the confirm timeout of a test whose verdict is not a timeout, so host load never decides it
 HOLD = (  # a process that opens the answer FIFO for writing, writes argv[2] (maybe empty), says so, and holds it open
     "import os,sys,time\n"
     "fd=os.open(sys.argv[1],os.O_WRONLY|os.O_NONBLOCK)\n"
@@ -50,12 +51,12 @@ class Gate:
     def __call__(self, s):
         if self.hold.is_set() and not self.go.is_set():
             self.parked.set()
-            self.go.wait(20)
+            self.go.wait(GENEROUS_S)
         time.sleep(s)
 
     def park(self):
         self.hold.set()
-        assert self.parked.wait(10), "mesh never polled"
+        assert self.parked.wait(GENEROUS_S), "mesh never polled"
 
     def release(self):
         self.go.set()
@@ -127,6 +128,7 @@ class Operator:
         return True
 
 
+@slow("runs the real mesh/confirm.py helper process; mesh polls its FIFOs in real time")
 class D121Case(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -157,7 +159,7 @@ class D121Case(unittest.TestCase):
         self.kids.append(p)
         return p
 
-    def run_confirm(self, popup, timeout_s=8, sleep=time.sleep):
+    def run_confirm(self, popup, timeout_s=GENEROUS_S, sleep=time.sleep):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             why = layers.confirm(popup, timeout_s, sleep=sleep)
@@ -212,7 +214,7 @@ class ProtocolTests(D121Case):
         self.assertEqual(len(op.code), layers.CONFIRM_LEN)
         for blob in seen + cmdlines:
             self.assertNotIn(code, blob)
-        self.assertEqual(op.argv, [sys.executable, str(layers.CONFIRM_HELPER), "8"])  # no dir, no code
+        self.assertEqual(op.argv, [sys.executable, str(layers.CONFIRM_HELPER), str(GENEROUS_S)])  # no dir, no code
         self.assertNotIn(op.code, op.err)
         self.assertNotIn(op.code, self.mesh_out)
         self.assertTrue(cmdlines)
@@ -237,7 +239,7 @@ class ProtocolTests(D121Case):
                     self.assertEqual(p.stdout.readline().strip(), "held")
 
                 op = Operator(before=before, run_helper=False)
-                self.assertEqual(self.run_confirm(op, timeout_s=3), "popup_gone")
+                self.assertEqual(self.run_confirm(op), "popup_gone")
 
     def test_a_forger_beside_the_real_helper_is_a_second_writer(self):
         gate = Gate()
@@ -282,7 +284,7 @@ class OneAnswerTests(D121Case):
             op.stolen = thief.stdout.readline().strip()
 
         op = Operator(before=before)
-        self.assertEqual(self.run_confirm(op, timeout_s=3), "second_writer")  # D124: two processes held `code`
+        self.assertEqual(self.run_confirm(op), "second_writer")  # D124: two processes held `code`
         self.assertEqual(len(op.stolen), layers.CONFIRM_LEN)
         self.assertIsNone(op.code)
         self.assertIn("no code", op.screen)
@@ -314,26 +316,26 @@ class PreExistingTests(D121Case):
         for name, make in cases.items():
             with self.subTest(name), self.precreate(make):
                 op = Operator()
-                self.assertEqual(self.run_confirm(op, timeout_s=2), "tampered", name)
+                self.assertEqual(self.run_confirm(op), "tampered", name)
                 self.assertEqual(op.calls, 0, name)
 
     def test_an_entry_planted_while_waiting_is_refused(self):
         op = Operator(before=lambda op: Path(op.fifo("answer.tmp")).write_text("x"), run_helper=False)
-        self.assertEqual(self.run_confirm(op, timeout_s=3), "tampered")
+        self.assertEqual(self.run_confirm(op), "tampered")
 
     def test_a_replaced_answer_fifo_is_refused(self):
         def before(op):
             os.unlink(op.fifo("answer"))
             os.mkfifo(op.fifo("answer"), 0o600)
 
-        self.assertEqual(self.run_confirm(Operator(before=before, run_helper=False), timeout_s=3), "tampered")
+        self.assertEqual(self.run_confirm(Operator(before=before, run_helper=False)), "tampered")
 
 
 class RefusedAsBeforeTests(D121Case):
     def test_no_popup_is_unavailable_and_a_silent_popup_times_out(self):
-        self.assertEqual(self.run_confirm(lambda argv, env, t: False, timeout_s=2), "unavailable")
+        self.assertEqual(self.run_confirm(lambda argv, env, t: False), "unavailable")
         t0 = time.monotonic()
-        self.assertEqual(self.run_confirm(lambda argv, env, t: True, timeout_s=1), "no_answer")  # D124: it returned
+        self.assertEqual(self.run_confirm(lambda argv, env, t: True), "no_answer")  # D124: it returned
         self.assertLess(time.monotonic() - t0, 5)
 
     def test_the_helper_alone_without_mesh_exits_and_writes_nothing(self):

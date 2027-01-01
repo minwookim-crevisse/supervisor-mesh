@@ -5,8 +5,9 @@ projmux and tmux as FAKE executables on PATH. The real tmux is never driven."""
 import json
 import sys
 import unittest
+from unittest import mock
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import BUSY_SCREEN, PERMISSION_SCREEN, RULE, TRUST_SCREEN, ready_screen
 
 sys.path.insert(0, str(ROOT))
@@ -194,6 +195,7 @@ class PaneCommandRequiredTests(PaneCase):
         self.assertEqual(self.keys(), [])
         self.assertEqual(self.store.read().doc.event_uses, {})
 
+    @slow("the fake tmux popup runs the real mesh/confirm.py helper process (/config is privileged)")
     def test_the_two_whole_token_cases(self):
         for text, command in (
             ("/c \ud574\uc918", "/config"),
@@ -317,6 +319,14 @@ class FakeClock:
         self.t += seconds
 
 
+class MicrosecondClock(FakeClock):
+    """FakeClock at microsecond resolution, as a real clock reads: ten 0.1 s sleeps reach 1.0 exactly (WO-0053)."""
+
+    def sleep(self, seconds: float) -> None:
+        super().sleep(seconds)
+        self.t = round(self.t, 6)
+
+
 class RenderWaitTests(PaneCase):
     """D125: after typing, poll the capture (100 ms steps, up to render_wait_s) until the box holds the text."""
 
@@ -397,8 +407,12 @@ class RenderWaitTests(PaneCase):
     def test_the_tool_reads_render_wait_s_from_the_config(self):
         (self.root / ".mesh" / "config.toml").write_text("[pane_command]\nrender_wait_s = 1\n")
         self.screen(swallow=True)
-        result = self.pc("/compact", self.event("run /compact"))
+        clock, real = MicrosecondClock(), pane.PaneCommand  # WO-0053: the render wait on a fake clock, not real time
+        injected = lambda *a, **k: real(*a, **k, now=clock.now, sleep=clock.sleep)  # noqa: E731
+        with mock.patch.object(pane, "PaneCommand", injected):
+            result = self.pc("/compact", self.event("run /compact"))
         self.assertEqual(result.data["error"]["code"], "pane_aborted")
+        self.assertGreaterEqual(clock.t, 1.0 - 1e-9)  # the configured 1 s, not the default 15 s, bounded the wait
         polls = [a for a in self.fakes.calls("tmux") if a[2] == "capture-pane"]
         self.assertGreater(len(polls), 4)  # guard, re-check, more than one poll, the clear's capture
         self.assertLessEqual(len(polls), 2 + 11 + 1)  # at most 1 s / 0.1 s + 1 polls

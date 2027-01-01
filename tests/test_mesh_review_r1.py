@@ -11,7 +11,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
-from _helpers import ROOT
+from _helpers import ROOT, slow
 from _mesh_fakes import Fakes, parse_caller, pin_pm, prompt_payload, work_order
 from test_mesh_state import contract, doc_of, item_in
 
@@ -171,6 +171,7 @@ class F6RecoveryTests(InProcess):
         self.assertTrue(out.ok, out.data)
         self.assertFalse(out.data["dispatch"]["sent"])
 
+    @slow("a real MCP server process watched for 1 s of real time before the handshake")
     def test_the_server_recovers_only_after_the_initialize_handshake(self):
         self.seed(item_in(Phase.DRAFT), event_uses={ATTEMPTING.event_id: ATTEMPTING}, seq=1, last_operator_seq=1)
         env = self.env(**self.fakes.caller_env("pm:pm-uid", self.root))
@@ -438,6 +439,7 @@ class F5NoPathOnStderrTests(InProcess):
 PY = sys.executable
 
 
+@slow("real runner timeouts and real leftover processes the runner must kill")
 class F8RunnerLifecycleTests(unittest.TestCase):
     def test_the_read_after_a_kill_is_bounded_when_a_new_session_grandchild_holds_the_pipe(self):
         from mesh import runner

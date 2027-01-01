@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _helpers import ROOT  # noqa: E402
+from _helpers import ROOT, slow  # noqa: E402
 from _mesh_fakes import Fakes  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
@@ -990,6 +990,8 @@ class PinCaptureTests(unittest.TestCase):
 
 for _case in CASES:
     setattr(PinCaptureTests, f"test_{_case}", lambda self, c=_case: self.check(c))
+for _case in ("repin_self", "repin_code_refused"):  # WO-0053: their mesh_init path shows the confirm popup
+    slow("the fake tmux popup runs the real mesh/confirm.py helper process")(getattr(PinCaptureTests, f"test_{_case}"))
 
 
 # ---------------------------------------------------------------- the interface of mesh/pin.py
