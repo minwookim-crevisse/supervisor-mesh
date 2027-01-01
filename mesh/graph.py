@@ -9,7 +9,15 @@ Classes and where each comes from (one node per source record, never invented):
   Run       one evidence record on an attempt            Run:<item id>/<attempt id>   (verification or merged kind)
   Refusal   one line of refusals.jsonl                   Refusal:<line number>        (the log is append-only)
   Rule      one per refusal code seen                    Rule:<code>
-Relations: VERIFIES Run -> WorkItem, DEPENDS_ON WorkItem -> WorkItem, FIRED Refusal -> Rule, ON Refusal -> WorkItem.
+  Ruling    one line of rulings.jsonl (WO-0101)          Ruling:<R-NNNN>              (recorded when decided)
+Relations: VERIFIES Run -> WorkItem, DEPENDS_ON WorkItem -> WorkItem, FIRED Refusal -> Rule, ON Refusal -> WorkItem and
+Ruling -> WorkItem.
+
+Rulings (WO-0101 Must 4, PM ruling C): a ruling whose order is a work item of the state file gets an ON edge; one whose
+order is a decision-log entry or a spec row (DEC-NNNN, D<n>) keeps it as an attribute, with no edge and no misfit; one
+whose order is anything else is a `ruling_item_unknown` misfit; one with no order has no `order` attribute, no edge and
+no misfit. Without a rulings.jsonl the output is exactly the F1 output (`ruling_records_absent` listed); with one, that
+misfit is gone and the two ruling misfits are listed instead.
 
 What does not fit is exported as it is and listed under `misfits` (kind -> count and note), never bent: a dependency on
 an id that is no item gets no edge, a refusal about an unknown item gets no ON edge, run log directories are counted but
@@ -23,6 +31,7 @@ confirm), no process, no clock.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from . import layers
@@ -41,13 +50,26 @@ SCHEMA: dict[str, dict[str, tuple]] = {
     "Run": {"item": _STR, "attempt": _INT, "commit": _OPT, "kind": _STR, "result": _STR, "at": _OPT},
     "Refusal": {"code": _STR, "subject": _OPT, "item": _OPT, "rule": _OPT, "at": _OPT},
     "Rule": {"code": _STR},
+    "Ruling": {
+        "order": _STR,
+        "category": _STR,
+        "question": _STR,
+        "options": (list, type(None)),
+        "recommendation": _OPT,
+        "recommended_by": _OPT,
+        "ruling": _STR,
+        "decided_by": _STR,
+    },
 }
+OPTIONAL_ATTRS = {"Ruling": ("order",)}  # PM ruling D: omitted when the ruling names no order
+# relation -> the (from class, to class) pairs it may join
 RELATIONS = {
-    "VERIFIES": ("Run", "WorkItem"),
-    "DEPENDS_ON": ("WorkItem", "WorkItem"),
-    "FIRED": ("Refusal", "Rule"),
-    "ON": ("Refusal", "WorkItem"),
+    "VERIFIES": (("Run", "WorkItem"),),
+    "DEPENDS_ON": (("WorkItem", "WorkItem"),),
+    "FIRED": (("Refusal", "Rule"),),
+    "ON": (("Refusal", "WorkItem"), ("Ruling", "WorkItem")),
 }
+RULINGS = "rulings.jsonl"
 RUN_RESULTS = ("pass", "fail")
 
 NOTES = {
@@ -63,6 +85,13 @@ NOTES = {
     "and the ledger columns are not in the records",
     "ruling_records_absent": "the records hold no rulings (unit F2): no Ruling nodes",
 }
+RULING_NOTES = {
+    "ruling_item_unknown": "a ruling names an order that is no work item and no DEC-NNNN or D<n> entry: no ON edge",
+    "ruling_line_unreadable": "a rulings line that is not a JSON object with an R-NNNN id, a question, a category and "
+    "a ruling, or that repeats an id: no node",
+}
+_RULING_ID = re.compile(r"R-[0-9]{4}")
+_DECISION_REF = re.compile(r"DEC-[0-9]{4}|D[0-9]{1,4}")  # rulings.ORDER_RE without the work-item form
 
 
 def node_id(cls: str, key: str) -> str:
@@ -107,8 +136,59 @@ def _text(value) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def build(doc: Doc, refusal_log: str, run_log_dirs: int) -> tuple[list[dict], list[tuple[str, str, str]], dict]:
-    """PURE: the records -> (nodes, edges, misfit counts)."""
+def _ruling(rec) -> dict | None:
+    """The Ruling node of one rulings line, or None when the line does not carry what a node needs."""
+    if not isinstance(rec, dict) or not isinstance(rec.get("id"), str) or not _RULING_ID.fullmatch(rec["id"]):
+        return None
+    ruling = rec.get("ruling")
+    if not (isinstance(ruling, dict) and isinstance(ruling.get("decision"), str) and isinstance(ruling.get("by"), str)):
+        return None
+    if not (isinstance(rec.get("question"), str) and isinstance(rec.get("category"), str)):
+        return None
+    options = rec.get("options")
+    attrs = {
+        "category": rec["category"],
+        "question": rec["question"],
+        "options": options if isinstance(options, list) and all(isinstance(o, str) for o in options) else None,
+        "recommendation": _text(rec.get("lead_recommendation_full")),
+        "recommended_by": _text(rec.get("recommendation_source")),
+        "ruling": ruling["decision"],
+        "decided_by": ruling["by"],
+    }
+    if isinstance(rec.get("order"), str):
+        attrs["order"] = rec["order"]
+    elif rec.get("order") is not None:
+        return None
+    return _node("Ruling", rec["id"], **attrs)
+
+
+def _add_rulings(doc: Doc, ruling_log: str, nodes: list[dict], edges: set, misfits: dict) -> None:
+    seen: set[str] = set()
+    for raw in ruling_log.split("\n"):
+        if not raw.strip():
+            continue
+        try:
+            node = _ruling(layers.parse_json(raw))
+        except ValueError:
+            node = None
+        if node is None or node["key"] in seen:
+            misfits["ruling_line_unreadable"] += 1
+            continue
+        seen.add(node["key"])
+        nodes.append(node)
+        order = node.get("order")
+        if order is None or (order not in doc.items and _DECISION_REF.fullmatch(order)):
+            continue
+        if order in doc.items:
+            edges.add((node["id"], "ON", node_id("WorkItem", order)))
+        else:
+            misfits["ruling_item_unknown"] += 1
+
+
+def build(
+    doc: Doc, refusal_log: str, run_log_dirs: int, ruling_log: str | None = None
+) -> tuple[list[dict], list[tuple[str, str, str]], dict]:
+    """PURE: the records -> (nodes, edges, misfit counts). `ruling_log` None: there is no rulings.jsonl."""
     nodes: list[dict] = []
     edges: set[tuple[str, str, str]] = set()
     misfits = dict.fromkeys(NOTES, 0)
@@ -177,6 +257,10 @@ def build(doc: Doc, refusal_log: str, run_log_dirs: int) -> tuple[list[dict], li
     for code in codes:
         nodes.append(_node("Rule", code, code=code))
     misfits["rule_attributes_absent"] = len(codes)
+    if ruling_log is not None:
+        del misfits["ruling_records_absent"]
+        misfits.update(dict.fromkeys(RULING_NOTES, 0))
+        _add_rulings(doc, ruling_log, nodes, edges, misfits)
 
     nodes.sort(key=lambda n: n["id"])
     return nodes, sorted(edges), misfits
@@ -202,7 +286,11 @@ def export(mesh_dir: Path, out_dir: Path) -> dict:
         refusal_log = ""
     runs = mesh_dir / "runs"
     run_dirs = sum(1 for p in runs.iterdir() if p.is_dir()) if runs.is_dir() else 0
-    nodes, edges, misfits = build(doc, refusal_log, run_dirs)
+    try:
+        ruling_log = (mesh_dir / RULINGS).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        ruling_log = None
+    nodes, edges, misfits = build(doc, refusal_log, run_dirs, ruling_log)
 
     kdir = out_dir / "knowledge"
     kdir.mkdir(parents=True, exist_ok=True)
@@ -215,7 +303,8 @@ def export(mesh_dir: Path, out_dir: Path) -> dict:
     per_rel: dict[str, int] = {}
     for _, rel, _ in edges:
         per_rel[rel] = per_rel.get(rel, 0) + 1
-    listed = {k: {"count": v, "note": NOTES[k]} for k, v in sorted(misfits.items())}
+    notes = {**NOTES, **RULING_NOTES}
+    listed = {k: {"count": v, "note": notes[k]} for k, v in sorted(misfits.items())}
     return {"nodes": dict(sorted(per_class.items())), "edges": dict(sorted(per_rel.items())), "misfits": listed}
 
 
@@ -252,7 +341,7 @@ def _node_errors(n: dict) -> list[str]:
     expected = {"id", "class", "key", *attrs}
     for extra in sorted(set(n) - expected):
         errors.append(f"{where}: attribute {extra!r} is not in the {cls} schema")
-    for missing in sorted(expected - set(n)):
+    for missing in sorted(expected - set(n) - set(OPTIONAL_ATTRS.get(cls, ()))):
         errors.append(f"{where}: attribute {missing!r} missing")
     for name in ("id", "key"):
         if name in n and not (isinstance(n[name], str) and n[name]):
@@ -263,6 +352,8 @@ def _node_errors(n: dict) -> list[str]:
             errors.append(f"{where}: attribute {name!r} has the wrong type")
     if isinstance(n.get("key"), str) and n.get("id") != node_id(cls, n["key"]):
         errors.append(f"{where}: id is not {cls}:<key>")
+    if isinstance(n.get("options"), list) and not all(isinstance(o, str) for o in n["options"]):
+        errors.append(f"{where}: options must be a list of strings")
     if cls == "Run" and n.get("result") not in RUN_RESULTS:
         errors.append(f"{where}: result must be one of {RUN_RESULTS}")
     return errors
@@ -306,8 +397,9 @@ def validate(knowledge_dir: Path) -> list[str]:
                 errors.append(f"{where}: dangling {end}")
         want = RELATIONS[e["rel"]]
         got = (classes.get(e["from"]), classes.get(e["to"]))
-        if all(got) and got != want:
-            errors.append(f"{where}: {e['rel']} runs {want[0]} -> {want[1]}, not {got[0]} -> {got[1]}")
+        if all(got) and got not in want:
+            runs = " or ".join(f"{a} -> {b}" for a, b in want)
+            errors.append(f"{where}: {e['rel']} runs {runs}, not {got[0]} -> {got[1]}")
     if keys != sorted(keys):
         errors.append(f"{EDGES}: not sorted by (from, rel, to)")
     return errors

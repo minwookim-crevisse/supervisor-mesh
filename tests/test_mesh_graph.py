@@ -354,6 +354,83 @@ class ValidatorTests(GraphCase):
         self.assertTrue(any("edges.jsonl" in e for e in graph.validate(self.kdir)))
 
 
+def ruling_line(rid, order=None, **over):
+    r = {"id": rid, "base_commit": SHA, "question": f"question {rid}", "recommendation_outcome": "no_recommendation",
+         "ruling": {"decision": f"decision {rid}", "by": "pm"}, "category": "layout_path", "reversible": True,
+         "source": ".mesh/rulings.jsonl (recorded at decision time)"}
+    if order is not None:
+        r["order"] = order
+    r.update(over)
+    return json.dumps(r, sort_keys=True)
+
+
+RULING_LINES = [
+    ruling_line("R-0001", "WO-0001", options=["a", "b"], lead_recommendation="a", lead_recommendation_full="a, for x",
+                recommendation_source="backend lead", recommendation_outcome="unchanged"),
+    ruling_line("R-0002", "DEC-0001"),  # a decision-log entry: stored, no edge, no misfit
+    ruling_line("R-0003", "WO-0077"),  # names no work item: a misfit
+    ruling_line("R-0004"),  # no order at all: still a node, no edge, no misfit
+    '{"torn',
+    ruling_line("R-0004"),  # a repeated id: not a second node
+]
+
+
+class RulingExportTests(GraphCase):
+    """WO-0101 Must 4: one Ruling node per line of .mesh/rulings.jsonl and an ON edge to its work item."""
+
+    def setUp(self):
+        super().setUp()
+        (self.mesh / "rulings.jsonl").write_text("\n".join(RULING_LINES) + "\n", encoding="utf-8")
+
+    def test_ruling_nodes_and_on_edges(self):
+        kdir, summary = self.export()
+        nodes = {n["id"]: n for n in read_jsonl(kdir / "nodes.jsonl")}
+        edges = {(e["from"], e["rel"], e["to"]) for e in read_jsonl(kdir / "edges.jsonl")}
+        self.assertEqual(sorted(k for k, n in nodes.items() if n["class"] == "Ruling"),
+                         ["Ruling:R-0001", "Ruling:R-0002", "Ruling:R-0003", "Ruling:R-0004"])
+        self.assertEqual(summary["nodes"]["Ruling"], 4)
+        self.assertEqual(nodes["Ruling:R-0001"], {
+            "id": "Ruling:R-0001", "class": "Ruling", "key": "R-0001", "order": "WO-0001", "category": "layout_path",
+            "question": "question R-0001", "options": ["a", "b"], "recommendation": "a, for x",
+            "recommended_by": "backend lead", "ruling": "decision R-0001", "decided_by": "pm"})
+        self.assertEqual(nodes["Ruling:R-0002"]["order"], "DEC-0001")
+        self.assertNotIn("order", nodes["Ruling:R-0004"])  # PM ruling D: omitted when there is none
+        self.assertIsNone(nodes["Ruling:R-0004"]["options"])
+        self.assertIsNone(nodes["Ruling:R-0004"]["recommendation"])
+        ruling_edges = {e for e in edges if e[0].startswith("Ruling:")}
+        self.assertEqual(ruling_edges, {("Ruling:R-0001", "ON", "WorkItem:WO-0001")})
+        self.assertEqual(graph.validate(kdir), [])
+
+    def test_the_ruling_misfits(self):
+        _, summary = self.export()
+        misfits = summary["misfits"]
+        self.assertNotIn("ruling_records_absent", misfits)  # the file exists
+        self.assertEqual(misfits["ruling_item_unknown"]["count"], 1)  # R-0003 only
+        self.assertEqual(misfits["ruling_line_unreadable"]["count"], 2)  # the torn line and the repeated id
+        for m in misfits.values():
+            self.assertTrue(m["note"])
+
+    def test_an_empty_rulings_file_still_removes_the_absent_misfit(self):
+        (self.mesh / "rulings.jsonl").write_text("", encoding="utf-8")
+        _, summary = self.export()
+        self.assertNotIn("ruling_records_absent", summary["misfits"])
+        self.assertEqual(summary["misfits"]["ruling_item_unknown"]["count"], 0)
+
+    def test_without_a_rulings_file_the_f1_output_is_unchanged(self):
+        (self.mesh / "rulings.jsonl").unlink()
+        kdir, summary = self.export()
+        self.assertIn("ruling_records_absent", summary["misfits"])
+        self.assertNotIn("ruling_item_unknown", summary["misfits"])
+        self.assertNotIn("ruling_line_unreadable", summary["misfits"])
+        self.assertNotIn("Ruling", summary["nodes"])
+
+    def test_a_ruling_edge_to_a_refusal_fails_validation(self):
+        kdir, _ = self.export()
+        with open(kdir / "edges.jsonl", "a", encoding="utf-8") as fh:
+            fh.write('{"from":"Ruling:R-0001","rel":"ON","to":"Refusal:1"}\n')
+        self.assertTrue(any("ON runs" in e for e in graph.validate(kdir)))
+
+
 class IsolationTests(unittest.TestCase):
     FORBIDDEN = ("projmux", "pane", "tmux", "liveness", "identity", "pin", "confirm")
 
