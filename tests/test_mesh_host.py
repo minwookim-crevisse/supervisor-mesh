@@ -298,6 +298,21 @@ class HostSkeletonTests(unittest.TestCase):
     def test_tools_imports_no_pane_module(self):
         self.assertEqual(imported_modules("tools") & SEVEN, set())
 
+    def test_cli_imports_no_pane_module(self):
+        """C4: the CLI front door reaches the pane layer only through the adapter."""
+        self.assertEqual(imported_modules("cli") & SEVEN, set())
+
+    def test_the_hook_and_liveness_bodies_live_in_the_adapter(self):
+        """C4: the section-9a hook body and the D143 liveness command bodies are the adapter's; the pure payload
+        parsing is in layers (re-exported by cli), so the adapter never imports cli."""
+        from mesh import cli, host_projmux, layers
+
+        for name in ("record_event", "liveness_report", "liveness_once", "liveness_units"):
+            self.assertTrue(callable(getattr(host_projmux, name, None)), name)
+        for name in ("operator_prompt", "is_coordination_envelope", "COORDINATION_KIND"):
+            self.assertIs(getattr(cli, name), getattr(layers, name), name)
+        self.assertNotIn("cli", imported_modules("host_projmux"))
+
     def test_no_core_module_imports_the_adapter(self):
         entry = {"cli", "mcp_server"}
         for path in sorted((ROOT / "mesh").glob("*.py")):

@@ -17,6 +17,8 @@ A test (tests/test_mesh_review_w5.py) asserts that no other module re-implements
                       (D92, D115: never a regex)
   JSON input          `parse_json`: THE parser of every JSON mesh reads (a tool call line, --json, a hook payload,
                       state.json, the logs, projmux output): one nesting-depth bound, never a RecursionError (F8)
+  hook payload        `operator_prompt` / `is_coordination_envelope` (moved from cli, WO-0107): which hook payloads
+                      carry an operator prompt at all
   caller proof        `proven_caller` (the resolver's `proven`: D108 ancestry, D109 PM pin) for every non-read-only call
   operator proof      `transcript_prover` (D110 at cite time, D123): a candidate event is the latest real user
                       prompt of the PM transcript
@@ -601,6 +603,40 @@ def _latest_prompt_entry(path: str, prompt: str) -> tuple[str, Any] | None:
     if latest is None or not latest[1] or latest[0] is None:
         return None
     return latest[0], latest[2]
+
+
+COORDINATION_KIND = "projmux-coordination"
+_ENVELOPE_START = re.compile(r'\{\s*"kind"\s*:\s*"projmux-coordination"')
+
+
+def is_coordination_envelope(prompt: str) -> bool:
+    """A projmux peer message delivered into the pane as a prompt: a JSON object of kind `projmux-coordination`, or
+    text that starts with that envelope's opening. It is coordination data from another agent, never the operator."""
+    text = prompt.strip()
+    if _ENVELOPE_START.match(text):
+        return True
+    try:
+        data = parse_json(text)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("kind") == COORDINATION_KIND
+
+
+def operator_prompt(payload) -> str | None:
+    """The prompt of a genuine UserPromptSubmit hook payload, else None (ignored: nothing is recorded). A payload of
+    another hook event, one without a session id, or a coordination envelope is not an operator prompt. A payload
+    that is not an object, or has no string prompt, is a hook error (ValueError)."""
+    if not isinstance(payload, dict):
+        raise ValueError("the hook input is not an object")
+    if payload.get("hook_event_name") != "UserPromptSubmit":
+        return None
+    session = payload.get("session_id")
+    if not isinstance(session, str) or not session:
+        return None
+    prompt = payload.get("prompt")
+    if not isinstance(prompt, str):
+        raise ValueError("no prompt in the hook input")
+    return None if is_coordination_envelope(prompt) else prompt
 
 
 def session_proof(
