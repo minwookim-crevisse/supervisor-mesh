@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT, slow
+from _mesh_fakes import projmux_host
 
 sys.path.insert(0, str(ROOT))
 from test_mesh_state import contract, doc_of, item_in  # noqa: E402
@@ -533,7 +534,7 @@ class ProseNeverVerifiedTests(FactsCase):
 class ProductionWiringTests(RepoCase):
     def test_the_project_context_chains_the_git_provider_after_projmux(self):
         Store(self.root / ".mesh").create()
-        ctx = tools.Context.for_project(self.root, self.env)
+        ctx = tools.Context.for_project(self.root, self.env, host=projmux_host(self.env))
         req = Request(Verb.MESH, Caller.mesh(), NoArgs(), AT)
         got = ctx.engine.facts(frozenset({Fact.HEAD, Fact.MERGED_COMMIT}), doc_of(), req, ctx.store.read_config())
         self.assertEqual((got.head, got.merged_commit), (self.base, self.base))

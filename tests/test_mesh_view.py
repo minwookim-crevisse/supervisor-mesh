@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
-from _mesh_fakes import Fakes
+from _mesh_fakes import Fakes, projmux_host
 from test_mesh_state import contract, doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
@@ -67,7 +67,8 @@ class Project:
 
     def ctx(self, pane: str | None = "pane-pm-uid"):
         """The production context: no injected caller, so the caller is the calling pane (`identity.PaneCaller`)."""
-        return tools.Context.for_project(self.root, self.env(pane), clock=lambda: NOW)
+        env = self.env(pane)
+        return tools.Context.for_project(self.root, env, clock=lambda: NOW, host=projmux_host(env))
 
     def status(self, pane: str | None = "pane-pm-uid", **args) -> str:
         out = tools.call(self.ctx(pane), "mesh_status", args)

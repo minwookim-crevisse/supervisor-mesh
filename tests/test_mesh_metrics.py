@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
-from _mesh_fakes import parse_caller
+from _mesh_fakes import parse_caller, projmux_host
 from test_mesh_state import doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
@@ -91,7 +91,7 @@ class MetricsCase(unittest.TestCase):
     def ctx(self, caller="unknown"):
         env = {"HOME": str(self.tmp / "home"), "PATH": "/nonexistent"}
         who = parse_caller(caller)
-        return tools.Context.for_project(self.root, env, clock=lambda: AT, caller=lambda: who)
+        return tools.Context.for_project(self.root, env, clock=lambda: AT, caller=lambda: who, host=projmux_host(env))
 
 
 class MetricsToolTests(MetricsCase):

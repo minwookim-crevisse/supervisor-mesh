@@ -9,7 +9,7 @@ import sys
 import unittest
 
 from _helpers import ROOT
-from _mesh_fakes import Fakes, parse_caller
+from _mesh_fakes import Fakes, parse_caller, projmux_host
 from test_mesh_security_wo0023 import Case, user
 from test_mesh_state import contract, item_in
 from test_mesh_wire import WireCase
@@ -182,7 +182,7 @@ class D119DenyRuleTests(unittest.TestCase):
             (Path(tmp) / "home").mkdir()
             env = Fakes(Path(tmp) / "fakes").env({"PATH": "/usr/bin:/bin", "HOME": str(Path(tmp) / "home")})
             who = parse_caller("pm:pm-uid")
-            ctx = tools.Context.for_project(root, env, clock=lambda: "t", caller=lambda: who)
+            ctx = tools.Context.for_project(root, env, clock=lambda: "t", caller=lambda: who, host=projmux_host(env))
             settings = root / ".claude" / "settings.json"
             for _ in range(2):  # fresh, then the additive idempotent re-run
                 plan = tools.call(ctx, "mesh_init", {"stack": "none"}).data["plan_id"]

@@ -58,7 +58,7 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import git, graph, identity, layers, ledger, liveness, pin, rulings, tools  # noqa: E402
+from mesh import git, graph, host_projmux, identity, layers, ledger, liveness, pin, rulings, tools  # noqa: E402
 from mesh.model import Busy, CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
@@ -319,7 +319,7 @@ def call_tool(name: str, ns: argparse.Namespace, env) -> int:
         value = getattr(ns, f.name, None)
         if value is not None:
             args[f.name] = value
-    ctx = tools.Context.for_project(_root(env), env)
+    ctx = tools.Context.for_project(_root(env), env, host=host_projmux.ProjmuxHost(env))
     result = tools.call(ctx, name, args)
     sys.stdout.write(json.dumps(result.data, ensure_ascii=False, separators=(",", ":")) + "\n")
     return 0 if result.ok else 1

@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
+from _mesh_fakes import projmux_host
 
 sys.path.insert(0, str(ROOT / "skills" / "init"))
 sys.path.insert(0, str(ROOT))
@@ -92,7 +93,9 @@ class MeshInitToolTests(unittest.TestCase):
 
         env = Fakes(self.tmp / "fakes").env({"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home")})
         who = parse_caller(caller)
-        ctx = tools.Context.for_project(self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who)
+        ctx = tools.Context.for_project(
+            self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who, host=projmux_host(env)
+        )
         return tools.call(ctx, "mesh_init", args)
 
     def tree(self):

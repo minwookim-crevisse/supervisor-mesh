@@ -22,7 +22,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/: importable as tests.<module> from the repo root too
 from _helpers import ROOT, slow  # noqa: E402
-from _mesh_fakes import Fakes  # noqa: E402
+from _mesh_fakes import Fakes, projmux_host  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
 from mesh import identity, metrics  # noqa: E402
@@ -367,8 +367,9 @@ class D110OperatorEventProofTests(Case):
         from mesh.model import Caller
 
         event_id = event_id or self.store.operator_events()[-1].id
-        ctx = tools.Context.for_project(self.root, self.env("pane-pm"), clock=lambda: "t",
-                                        caller=lambda: Caller.pm("pm-uid"))  # fmt: skip
+        env = self.env("pane-pm")
+        ctx = tools.Context.for_project(self.root, env, clock=lambda: "t",
+                                        caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env))  # fmt: skip
         event = layers.resolve_event(ctx.store, event_id, tools.event_prover(ctx))
         out = layers.bind_event(ctx.store.read().doc, event, fresh=False)
         return out.code.value if isinstance(out, layers.Unbound) else None
@@ -623,7 +624,9 @@ class D113ConfirmationTests(Case):
         from mesh.model import Caller
 
         env = self.env("pane-pm")
-        return self.tools.Context.for_project(self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"))
+        return self.tools.Context.for_project(
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
+        )
 
     def event(self, text):
         return self.store.record_operator_event(text, "t", "pm-uid")
@@ -705,8 +708,9 @@ class D113ConfirmationTests(Case):
     def test_an_override_needs_the_code(self):
         from mesh.model import Caller
 
+        env = self.env(None)
         lead = self.tools.Context.for_project(
-            self.root, self.env(None), clock=lambda: "t", caller=lambda: Caller.pm("pm-uid")
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
         )
         self.assertTrue(self.tools.call(lead, "work_new", NEW).ok)
         for popup, ok in (("wrong", False), ("right", True)):

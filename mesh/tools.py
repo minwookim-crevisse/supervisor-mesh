@@ -28,7 +28,6 @@ from . import (
     facts,
     git,
     hints,
-    host,
     identity,
     init,
     layers,
@@ -44,6 +43,7 @@ from . import (
     view,
 )
 from .engine import Engine
+from .host import NULL_HOST, AgentFact, Host
 from .model import (
     ITEM_ID_PATTERN,
     ROLE_PATTERN,
@@ -115,8 +115,7 @@ class Context:
     clock: Callable[[], str] = utc_now
     root: Path | None = None
     env: Mapping[str, str] = field(default_factory=dict)
-    pmx: Projmux | None = None
-    tmux: Tmux | None = None
+    host: Host = NULL_HOST  # chosen by the entry point; the core never imports one (WO-0107)
     # the production caller (the calling pane), kept across `layers.once_per_request` so `mesh_status` can resolve it
     # from the agents answer it already fetched (D135); None for an injected caller
     pane_caller: identity.PaneCaller | None = None
@@ -125,6 +124,16 @@ class Context:
         if self.pane_caller is None and isinstance(self.caller, identity.PaneCaller):
             self.pane_caller = self.caller
 
+    # WO-0107 interim: the projmux host's adapters, None for a host without them (the null host). The later cuts
+    # move each use behind a host capability and drop these two.
+    @property
+    def pmx(self) -> Projmux | None:
+        return getattr(self.host, "pmx", None)
+
+    @property
+    def tmux(self) -> Tmux | None:
+        return getattr(self.host, "tmux", None)
+
     @classmethod
     def for_project(
         cls,
@@ -132,15 +141,18 @@ class Context:
         env: Mapping[str, str],
         clock: Callable[[], str] = utc_now,
         caller: Callable[[], Caller] | None = None,
+        host: Host = NULL_HOST,
     ) -> "Context":
-        """`caller` is the in-process injection point (tests); a front door leaves it None: the calling pane."""
+        """`caller` is the in-process injection point (tests); a front door leaves it None: the host's resolver (the
+        calling pane, for the projmux host). `host` is chosen by the entry point (WO-0107)."""
         root = Path(root)
         store = Store(root / ".mesh")
-        pmx = Projmux(env)
-        provider = facts.chain(facts.projmux_facts(pmx, root), facts.git_facts(root, env, store.read_config))
-        engine = Engine(store, facts=provider, prover=layers.transcript_prover(root, env, pmx.claude_session))
-        who = caller or caller_from_env(env, root, pmx)
-        return cls(store, engine, who, clock, root, dict(env), pmx, Tmux(env))
+        provider = facts.chain(host.lead_facts(root), facts.git_facts(root, env, store.read_config))
+        live_session = host.live_session
+        prover = layers.transcript_prover(root, env, live_session) if live_session is not None else None
+        engine = Engine(store, facts=provider, prover=prover)
+        who = caller or host.resolver(root)
+        return cls(store, engine, who, clock, root, dict(env), host)
 
 
 # ---------------------------------------------------------------- args of the tools that are not verbs
@@ -562,11 +574,11 @@ def _windows(agents: tuple[Agent, ...] | None) -> dict[str, str]:
     return out
 
 
-def _agent_facts(agents: tuple[Agent, ...]) -> tuple[host.AgentFact, ...]:
-    """The projmux agents answer as the core reads it (`host.AgentFact`): live = phase Running, idle = an idle
+def _agent_facts(agents: tuple[Agent, ...]) -> tuple[AgentFact, ...]:
+    """The projmux agents answer as the core reads it (`AgentFact`): live = phase Running, idle = an idle
     interaction kind (`status.IDLE`)."""
     return tuple(
-        host.AgentFact(
+        AgentFact(
             a.uid, a.name, a.role, a.cwd, a.phase == "Running", a.interaction in status.IDLE, a.activity_at, a.worker_of
         )
         for a in agents

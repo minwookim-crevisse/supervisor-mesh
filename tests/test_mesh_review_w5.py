@@ -21,7 +21,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from _helpers import ROOT, slow
-from _mesh_fakes import Fakes, parse_caller, pin_pm, prompt_payload, work_order
+from _mesh_fakes import Fakes, parse_caller, pin_pm, projmux_host, prompt_payload, work_order
 from test_mesh_pane import PaneCase
 from test_mesh_state import (
     BACKEND,
@@ -408,7 +408,7 @@ class D96HostDenyRulesTests(unittest.TestCase):
     def apply(self):
         env = Fakes(self.tmp / "fakes").env({"PATH": "/usr/bin:/bin", "HOME": str(self.tmp / "home")})
         who = parse_caller("pm:pm-uid")
-        ctx = tools.Context.for_project(self.root, env, clock=lambda: "t", caller=lambda: who)
+        ctx = tools.Context.for_project(self.root, env, clock=lambda: "t", caller=lambda: who, host=projmux_host(env))
         plan = tools.call(ctx, "mesh_init", {"stack": "none"}).data["plan_id"]
         out = tools.call(ctx, "mesh_init", {"stack": "none", "apply": True, "plan_id": plan})
         self.assertTrue(out.ok, out.data)
@@ -590,7 +590,7 @@ class D92FailIfOutputTests(FactsCase):
         (root / "package.json").write_text("{}\n")
         env = Fakes(self.tmp / "fakes").env({"PATH": "/usr/bin:/bin", "HOME": str(self.home)})
         who = parse_caller("pm:pm-uid")
-        ctx = tools.Context.for_project(root, env, clock=lambda: "t", caller=lambda: who)
+        ctx = tools.Context.for_project(root, env, clock=lambda: "t", caller=lambda: who, host=projmux_host(env))
         plan = tools.call(ctx, "mesh_init", {"stack": "ts"}).data["plan_id"]
         self.assertTrue(tools.call(ctx, "mesh_init", {"stack": "ts", "apply": True, "plan_id": plan}).ok)
         cfg = Store(root / ".mesh").read_config()
@@ -752,7 +752,8 @@ class D102StallTests(WireCase):
     def ctx_at(self, now=NOW):
         base = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "PMX_INTERNAL_ACTIVATION_PANE_UID": "pane-pm-uid"}
         who = parse_caller("pm:pm-uid")
-        return tools.Context.for_project(self.root, self.fakes.env(base), clock=lambda: now, caller=lambda: who)
+        env = self.fakes.env(base)
+        return tools.Context.for_project(self.root, env, clock=lambda: now, caller=lambda: who, host=projmux_host(env))
 
     def agent(self, uid, *, role=None, worker_of=None, kind="response_complete", at="2026-11-18T00:59:00Z"):
         self.fakes.agent(uid, role, self.root)

@@ -212,6 +212,14 @@ def parse_caller(spec: str | None):
     return Caller.unknown()
 
 
+def projmux_host(env):
+    """The projmux host (`mesh/host_projmux.py`) the front doors build, for an in-process `Context.for_project(...,
+    host=projmux_host(env))`. Imported lazily, so a file that never builds one loads without the pane layer."""
+    from mesh.host_projmux import ProjmuxHost
+
+    return ProjmuxHost(env)
+
+
 class Fakes:
     """One temp bin dir with the three fakes, one state file, one argv log."""
 

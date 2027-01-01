@@ -29,7 +29,7 @@ from typing import Any, BinaryIO, TextIO  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import layers, tools  # noqa: E402
+from mesh import host_projmux, layers, tools  # noqa: E402
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
@@ -161,7 +161,8 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
     writer = claim_stdout()
-    serve(sys.stdin.buffer, writer, tools.Context.for_project(root, os.environ))
+    ctx = tools.Context.for_project(root, os.environ, host=host_projmux.ProjmuxHost(os.environ))
+    serve(sys.stdin.buffer, writer, ctx)
     return 0
 
 

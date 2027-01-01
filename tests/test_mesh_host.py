@@ -84,5 +84,98 @@ class ViewWithoutPaneModulesTests(unittest.TestCase):
         self.assertNotIn("agents", names)
 
 
+class HostSkeletonTests(unittest.TestCase):
+    """The Host shape (design 2.3) and the null host (design 2.6): every write refused as an unknown caller is today,
+    every read answered. The core never imports the projmux adapter."""
+
+    def setUp(self):
+        import tempfile
+
+        from mesh.store import Store
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proj"
+        self.root.mkdir()
+        (Path(self._tmp.name) / "home").mkdir()
+        self.env = {"HOME": str(Path(self._tmp.name) / "home"), "PATH": "/nonexistent"}
+        Store(self.root / ".mesh").create()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_host_exports_the_shape(self):
+        for name in ("Host", "NullHost", "NULL_HOST", "Observation", "Delivery"):
+            self.assertTrue(hasattr(host, name), name)
+        self.assertIsInstance(host.NULL_HOST, host.NullHost)
+
+    def test_the_null_host_answers_nothing_and_refuses_nothing_itself(self):
+        from mesh.model import NO_FACTS, Caller
+
+        null = host.NULL_HOST
+        self.assertFalse(null.panes)
+        self.assertEqual(null.resolver(self.root)(), Caller.unknown())
+        self.assertIsNone(null.live_session)
+        self.assertFalse(null.popup()(["x"], {}, 1.0))
+        self.assertIsNone(null.check_handover(None, "uid", refuse=None, prove=None, confirm=None))
+        self.assertIsNone(null.apply_pin(None, None, "uid", None))
+        self.assertIs(null.lead_facts(self.root)(frozenset(), None, None, None), NO_FACTS)
+        self.assertEqual(null.observe(None, None), host.Observation(pm=(None, None)))
+        self.assertFalse(null.transient("registration-readiness-lease-timeout"))
+        with self.assertRaises(MeshError) as cm:
+            null.deliver("t", "s", "text", "ref")
+        self.assertEqual(str(cm.exception), "this context has no project root or projmux adapter")
+
+    def test_a_context_defaults_to_the_null_host(self):
+        from mesh import tools
+
+        ctx = tools.Context.for_project(self.root, self.env)
+        self.assertIs(ctx.host, host.NULL_HOST)
+
+    def test_null_host_writes_are_refused_as_an_unknown_caller_is_today(self):
+        from mesh import tools
+        from mesh.model import Caller
+
+        for name, args in (
+            ("work_transition", {"item_id": "WO-0001", "verb": "ready"}),
+            ("tracker_render", {}),
+        ):
+            null = tools.call(tools.Context.for_project(self.root, self.env, clock=lambda: "t"), name, args)
+            today = tools.call(
+                tools.Context.for_project(self.root, self.env, clock=lambda: "t", caller=Caller.unknown), name, args
+            )
+            self.assertFalse(null.ok, name)
+            self.assertEqual(null.data, today.data, name)
+            self.assertEqual(null.data["error"]["rule"], "unknown_caller", name)
+        self.assertEqual(null.data["error"]["reason"], "caller_not_pm")
+
+    def test_null_host_reads_answer(self):
+        from mesh import tools
+
+        ctx = tools.Context.for_project(self.root, self.env, clock=lambda: "2026-11-18T00:00:00Z")
+        for name in ("mesh_status", "mesh_metrics", "work_list"):
+            self.assertTrue(tools.call(ctx, name, {}).ok, name)
+        self.assertEqual(tools.call(ctx, "mesh_status", {}).data["projmux"], "unavailable")
+
+    def test_the_projmux_host_holds_the_adapters(self):
+        from _mesh_fakes import projmux_host
+
+        from mesh import tools
+
+        ph = projmux_host(self.env)
+        self.assertTrue(ph.panes)
+        ctx = tools.Context.for_project(self.root, self.env, host=ph)
+        self.assertIs(ctx.host, ph)
+        self.assertIs(ctx.pmx, ph.pmx)
+        self.assertIs(ctx.tmux, ph.tmux)
+
+    def test_no_core_module_imports_the_adapter(self):
+        entry = {"cli", "mcp_server"}
+        for path in sorted((ROOT / "mesh").glob("*.py")):
+            if path.stem in entry | {"host_projmux"}:
+                continue
+            self.assertNotIn("host_projmux", imported_modules(path.stem), path.name)
+        self.assertEqual(imported_modules("host") & (SEVEN | {"host_projmux"}), set())
+
+
 if __name__ == "__main__":
     unittest.main()

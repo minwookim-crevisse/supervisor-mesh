@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from _helpers import ROOT, slow
-from _mesh_fakes import Fakes, parse_caller
+from _mesh_fakes import Fakes, parse_caller, projmux_host
 from test_mesh_state import item_in
 from test_mesh_tracker import FIXTURE
 
@@ -55,7 +55,9 @@ class Case(unittest.TestCase):
         base = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "PMX_INTERNAL_ACTIVATION_PANE_UID": "pane-pm"}
         env = self.fakes.env(base)
         who = parse_caller(caller)
-        ctx = tools.Context.for_project(self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who)
+        ctx = tools.Context.for_project(
+            self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who, host=projmux_host(env)
+        )
         return tools.call(ctx, name, args or {})
 
     def event(self, text):

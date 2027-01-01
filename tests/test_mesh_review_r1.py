@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from _helpers import ROOT, slow
-from _mesh_fakes import Fakes, parse_caller, pin_pm, prompt_payload, work_order
+from _mesh_fakes import Fakes, parse_caller, pin_pm, projmux_host, prompt_payload, work_order
 from test_mesh_state import contract, doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
@@ -104,7 +104,7 @@ class InProcess(Case):
     def ctx(self, caller="pm:pm-uid", production=False, **env):
         base = self.fakes.env({"PATH": "/usr/bin:/bin", "HOME": str(self.home)}, **env)
         who = None if production else (lambda c=parse_caller(caller): c)
-        return tools.Context.for_project(self.root, base, clock=lambda: AT, caller=who)
+        return tools.Context.for_project(self.root, base, clock=lambda: AT, caller=who, host=projmux_host(base))
 
     def seed(self, *items, **kw):
         self.store.create()
@@ -552,7 +552,9 @@ class F8WorktreeReapTests(Case):
         self.store.create()
         env = self.fakes.env({"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(self.home)})
         who = parse_caller("lead:backend:be-uid")
-        tools.recover(tools.Context.for_project(self.root, env, clock=lambda: AT, caller=lambda: who))
+        tools.recover(
+            tools.Context.for_project(self.root, env, clock=lambda: AT, caller=lambda: who, host=projmux_host(env))
+        )
         self.assertNotIn(stale.resolve(), self.listed())
 
     def test_a_worktree_the_runner_makes_names_its_owner(self):

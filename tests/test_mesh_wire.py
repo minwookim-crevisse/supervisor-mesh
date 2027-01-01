@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
-from _mesh_fakes import Fakes, parse_caller, work_order
+from _mesh_fakes import Fakes, parse_caller, projmux_host, work_order
 from test_mesh_state import contract, doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
@@ -37,8 +37,9 @@ class WireCase(unittest.TestCase):
     def ctx(self, caller=None, **env):
         base = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "PMX_INTERNAL_ACTIVATION_PANE_UID": "pane-pm-uid"}
         who = parse_caller(caller or self.caller)  # injected in process (F1: no env override)
+        full = self.fakes.env(base, **env)
         return tools.Context.for_project(
-            self.root, self.fakes.env(base, **env), clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who
+            self.root, full, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who, host=projmux_host(full)
         )
 
     def call(self, name, args=None, caller=None):
