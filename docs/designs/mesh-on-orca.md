@@ -202,4 +202,16 @@ So the form is the ledger, shipped from the first day, and the interview must no
 | 3 promotion | a pattern shows a second time | one question | a ledger row or a recorded "no" |
 | 4 review | a review trigger fires (P0) | "still true?" | status, or removal |
 
+**Round 1 question bank (draft for the operator, 2027-01-02).** Seven questions. Each has a default the agent proposes from round 0, and a place the answer lands. Worded so that "yes" accepts the default.
+| # | question | default the agent proposes | lands in |
+|---|---|---|---|
+| 1 | What must never happen without you? | the list round 0 found: writes to a production store, payments, messages to people outside, deletion of data, secrets in files | guardrail rows (`on_violation` refuse), protected paths |
+| 2 | What does "done" mean for a piece of work here? | the commands round 0 found (tests, lint, type check, build), all exit 0 | the verify commands |
+| 3 | Which decisions do you keep, and which may the agents take? | you keep: scope, money, anything under question 1, a reversal of an earlier decision of yours. Everything else is taken and shown | escalation categories, the digest |
+| 4 | Where do the rules of this domain live today? | the documents round 0 found that read like rules, by name | sources for round 2 |
+| 5 | What questions must the finished system answer? Five to fifteen. | a list drafted from the sources | acceptance cases; the scope of round 2 |
+| 6 | What went wrong before, here or in a project like it? | none assumed | incident records, the first promotion candidates |
+| 7 | Who or what is the authority when a rule is unclear? | you | `grounded_in` for later rows, the route of a parked question |
+Question 5 comes from adopt1: it wrote such a list in its sixth week, after about 280 decisions, and its rule ledger followed the same day. Asked in the first week the list would have bounded which rules were needed. Its own open-question file is organised by the event that raised each group of questions (a decision, a requirements round, a data-model answer, a security gate, the first real-data load), which is the parked-question rule of this section seen from the other side.
+
 **Who runs it.** The project's PM agent, with the interview skill of the companion plugin when it is installed, and the plain form otherwise. mesh supplies which questions are open and answerable, stores the answers and validates the ledger. mesh does not conduct the conversation.
