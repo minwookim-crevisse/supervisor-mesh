@@ -28,6 +28,7 @@ from . import (
     facts,
     git,
     hints,
+    host,
     identity,
     init,
     layers,
@@ -533,7 +534,7 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         companions=companions.present(_home(ctx.env), ctx.root) if ctx.root else {},
         launcher=init.launcher_health(ctx.root, PLUGIN_ROOT) if ctx.root else "missing",
         events=tuple(ctx.store.operator_events()) if doc is not None else (),
-        stalls=tuple(status.stalls(doc, agents, ctx.root, ctx.clock(), config_or_defaults(ctx)))
+        stalls=tuple(status.stalls(doc, _agent_facts(agents), ctx.root, ctx.clock(), config_or_defaults(ctx)))
         if doc and ctx.root and live is not None
         else (),
         metrics=want_metrics,
@@ -545,6 +546,17 @@ def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
         worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
         liveness=_liveness(ctx, doc, live, agents if isinstance(agents, tuple) else None),
         liveness_units=liveness.units_installed(ctx.root, ctx.env) if ctx.root and doc is not None else None,
+    )
+
+
+def _agent_facts(agents: tuple[Agent, ...]) -> tuple[host.AgentFact, ...]:
+    """The projmux agents answer as the core reads it (`host.AgentFact`): live = phase Running, idle = an idle
+    interaction kind (`status.IDLE`)."""
+    return tuple(
+        host.AgentFact(
+            a.uid, a.name, a.role, a.cwd, a.phase == "Running", a.interaction in status.IDLE, a.activity_at, a.worker_of
+        )
+        for a in agents
     )
 
 

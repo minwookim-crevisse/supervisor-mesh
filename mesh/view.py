@@ -16,9 +16,10 @@ from dataclasses import dataclass
 from typing import Mapping
 
 from . import hints, metrics, pin, status
+from .host import instant
 from .init import OnboardingFacts
 from .model import ActionKind, Caller, Doc, OperatorEvent, Phase
-from .projmux import _TRANSIENT, Agent, instant
+from .projmux import _TRANSIENT, Agent
 
 READINESS = _TRANSIENT[0]  # D128 (Q5): the projmux readiness-timeout refusal
 
