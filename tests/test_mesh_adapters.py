@@ -200,7 +200,7 @@ class IdentityTests(ProjmuxCase):
         return self.fakes.env(PMX_INTERNAL_ACTIVATION_PANE_UID=pane, **extra) if pane else self.fakes.env(**extra)
 
     def resolve(self, pane="pane-me", **extra):
-        return tools.caller_from_env(self.env(pane, **extra), self.root)()
+        return host_projmux.caller_from_env(self.env(pane, **extra), self.root)()
 
     def test_the_pm_label_is_the_pm_and_any_other_role_label_is_a_lead(self):
         self.fakes.agent("me", "pm", self.root, pane="pane-me")

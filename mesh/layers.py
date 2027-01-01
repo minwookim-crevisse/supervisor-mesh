@@ -17,7 +17,7 @@ A test (tests/test_mesh_review_w5.py) asserts that no other module re-implements
                       (D92, D115: never a regex)
   JSON input          `parse_json`: THE parser of every JSON mesh reads (a tool call line, --json, a hook payload,
                       state.json, the logs, projmux output): one nesting-depth bound, never a RecursionError (F8)
-  caller proof        `proven_caller` (D108 ancestry, D109 PM pin: `pin.verdict`) for every non-read-only call
+  caller proof        `proven_caller` (the resolver's `proven`: D108 ancestry, D109 PM pin) for every non-read-only call
   operator proof      `transcript_prover` (D110 at cite time, D123): a candidate event is the latest real user
                       prompt of the PM transcript
   confirmation        `confirm` (D113, D121): a one-time code shown only in a tmux popup on the PM pane's client;
@@ -484,26 +484,12 @@ def with_rule(detail: str, rule: str) -> str:
 
 
 def proven_caller(resolve: Callable[[], Caller], store: Store, tool: str | None = None) -> Caller:
-    """The caller of a NON-read-only call. A production resolver (`identity.PaneCaller`) is checked: the calling
-    process descends from the named pane's claude process (D108; no claude pid = fail closed) and a PM passes
-    `pin.verdict` (D109). A failed check is UNKNOWN with a `why` the refusal shows and its fixed `rule` (D141). An
-    injected caller (tests) is taken as given."""
-    resolved = getattr(resolve, "resolved", None)
-    if resolved is None:
-        return resolve()
-    from . import identity, pin  # identity -> projmux -> layers, pin -> layers: imported at call time
-
-    r = resolved()
-    caller = r.caller
-    if caller.kind is CallerKind.UNKNOWN:
-        return caller
-    if not identity.descends_from(os.getpid(), r.claude_pid):
-        return Caller.unknown(ANCESTRY_WHY, "not_descendant")
-    if caller.kind is CallerKind.PM:
-        denied = pin.verdict(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init", agents=r.agents)
-        if denied:
-            return Caller.unknown(denied.why, denied.rule)
-    return caller
+    """The caller of a NON-read-only call. A production resolver carries `proven(store, tool)` (the projmux host's
+    `host_projmux.PaneResolver`: the calling process descends from the named pane's claude process, D108, and a PM
+    passes the pin verdict, D109); it is asked for that proof. A failed check is UNKNOWN with a `why` the refusal shows
+    and its fixed `rule` (D141). An injected caller (tests) is taken as given."""
+    proven = getattr(resolve, "proven", None)
+    return resolve() if proven is None else proven(store, tool)
 
 
 # ---------------------------------------------------------------- operator proof (D110)

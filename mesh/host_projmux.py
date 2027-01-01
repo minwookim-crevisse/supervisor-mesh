@@ -14,11 +14,43 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import identity, projmux
+from . import identity, layers, pin, projmux
 from .host import Delivery, FactsProvider
 from .model import NO_FACTS, Caller, CallerKind, Config, Doc, Fact, Facts, LeadAgent, Request
+from .store import Store
 from .projmux import Projmux, ProjmuxUnavailable
 from .tmux import Tmux
+
+
+# ---------------------------------------------------------------- the caller (D82, moved from tools.py)
+def caller_from_env(
+    env: Mapping[str, str], root: str | Path | None = None, pmx: Projmux | None = None
+) -> Callable[[], Caller]:
+    """Who is calling, resolved by the returned callable from the calling projmux pane (`identity`, D82). There is NO
+    environment override: no variable makes a caller PM or a lead. Without a project root every caller is UNKNOWN.
+    Tests inject `Context.caller` in process, or put a fake projmux on PATH for a child process."""
+    if root is None:
+        return Caller.unknown
+    resolver = pmx or Projmux(env)
+    return PaneResolver(env, root, resolver)
+
+
+class PaneResolver(identity.PaneCaller):
+    """The production caller of a front door (`identity.PaneCaller`) with its proof: `proven` is what
+    `layers.proven_caller` asks for every non-read-only call (D108 ancestry, D109 pin verdict; moved from layers)."""
+
+    def proven(self, store: Store, tool: str | None = None) -> Caller:
+        r = self.resolved()
+        caller = r.caller
+        if caller.kind is CallerKind.UNKNOWN:
+            return caller
+        if not identity.descends_from(os.getpid(), r.claude_pid):
+            return Caller.unknown(layers.ANCESTRY_WHY, "not_descendant")
+        if caller.kind is CallerKind.PM:
+            denied = pin.verdict(store, caller.agent_uid, r.live_pms, unpinned_ok=tool == "mesh_init", agents=r.agents)
+            if denied:
+                return Caller.unknown(denied.why, denied.rule)
+        return caller
 
 
 class ProjmuxHost:
@@ -31,11 +63,8 @@ class ProjmuxHost:
         self.live_session = self.pmx.claude_session  # D118/D123: the live (session id, transcript) of an agent
 
     def resolver(self, root: Path | None) -> Callable[[], Caller]:
-        """Who is calling: the calling projmux pane (`identity`, D82); without a project root every caller is
-        UNKNOWN. There is no environment override."""
-        if root is None:
-            return Caller.unknown
-        return identity.PaneCaller(self.env, root, self.pmx)
+        """Who is calling: the calling projmux pane (`caller_from_env`)."""
+        return caller_from_env(self.env, root, self.pmx)
 
     def lead_facts(self, root: Path) -> FactsProvider:
         """LEAD_AGENT and LEAD_LIVE from projmux's live members (`projmux_facts`)."""

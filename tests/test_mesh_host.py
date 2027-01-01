@@ -222,6 +222,32 @@ class HostSkeletonTests(unittest.TestCase):
         ph = projmux_host(self.env)
         self.assertIsNotNone(tools.event_prover(tools.Context.for_project(self.root, self.env, host=ph)))
 
+    def test_the_caller_proof_is_the_resolvers(self):
+        """C5d: `layers.proven_caller` asks a resolver that carries `proven` (the projmux host's `PaneResolver`: D108
+        ancestry, D109 pin verdict) and takes any other caller as given; layers imports no pane module, not lazily."""
+        from mesh import host_projmux, layers, tools
+        from mesh.model import Caller
+
+        self.assertEqual(imported_modules("layers") & SEVEN, set())
+        self.assertFalse(hasattr(tools, "caller_from_env"))
+        asked = []
+
+        class Proving:
+            def __call__(self):
+                return Caller.pm("as-called")
+
+            def proven(self, store, tool):
+                asked.append((store, tool))
+                return Caller.unknown("why", "not_descendant")
+
+        self.assertEqual(layers.proven_caller(Proving(), "store", "work_new"), Caller.unknown("why", "not_descendant"))
+        self.assertEqual(asked, [("store", "work_new")])
+        self.assertEqual(layers.proven_caller(lambda: Caller.pm("inj"), "store"), Caller.pm("inj"))
+        resolver = host_projmux.ProjmuxHost(self.env).resolver(self.root)
+        self.assertIsInstance(resolver, host_projmux.PaneResolver)
+        self.assertTrue(callable(resolver.proven))
+        self.assertIs(host_projmux.ProjmuxHost(self.env).resolver(None), Caller.unknown)
+
     def test_null_host_reads_answer(self):
         from mesh import tools
 

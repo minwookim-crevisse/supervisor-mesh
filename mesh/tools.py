@@ -90,19 +90,6 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# ---------------------------------------------------------------- the caller (D82)
-def caller_from_env(
-    env: Mapping[str, str], root: str | Path | None = None, pmx: Projmux | None = None
-) -> Callable[[], Caller]:
-    """Who is calling, resolved by the returned callable from the calling projmux pane (`identity`, D82). There is NO
-    environment override: no variable makes a caller PM or a lead. Without a project root every caller is UNKNOWN.
-    Tests inject `Context.caller` in process, or put a fake projmux on PATH for a child process."""
-    if root is None:
-        return Caller.unknown
-    resolver = pmx or Projmux(env)
-    return identity.PaneCaller(env, root, resolver)
-
-
 @dataclass
 class Context:
     """What a tool may touch: the store, the engine, the caller (the calling pane, or injected in process), the clock

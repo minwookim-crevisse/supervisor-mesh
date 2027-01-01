@@ -61,10 +61,12 @@ class F1TestSeamGoneTests(Case):
     """F1: MESH_TEST_MODE / MESH_TEST_CALLER are read by no shipped code path: the env never makes a caller."""
 
     def test_the_resolver_ignores_the_seam_variables(self):
-        self.assertEqual(tools.caller_from_env(SEAM)(), Caller.unknown())
+        from mesh.host_projmux import caller_from_env  # lazy: this file loads without the pane layer
+
+        self.assertEqual(caller_from_env(SEAM)(), Caller.unknown())
         self.fakes.agent("be-uid", "backend", self.root, pane="pane-be")
         env = self.fakes.env(PMX_INTERNAL_ACTIVATION_PANE_UID="pane-be", **SEAM)
-        self.assertEqual(tools.caller_from_env(env, self.root)(), Caller.lead("backend", "be-uid"))
+        self.assertEqual(caller_from_env(env, self.root)(), Caller.lead("backend", "be-uid"))
 
     def test_the_cli_and_the_mcp_server_ignore_the_seam(self):
         self.store.create()
