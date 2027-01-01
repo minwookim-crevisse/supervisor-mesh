@@ -248,6 +248,28 @@ class HostSkeletonTests(unittest.TestCase):
         self.assertTrue(callable(resolver.proven))
         self.assertIs(host_projmux.ProjmuxHost(self.env).resolver(None), Caller.unknown)
 
+    def test_mesh_status_reads_the_pane_side_from_one_host_observation(self):
+        """C5e: `mesh_status` asks the host once (`observe`) for the pane-side facts, with the document already read;
+        tools reads no liveness module."""
+        from mesh import tools
+        from mesh.model import Caller
+
+        self.assertNotIn("liveness", imported_modules("tools"))
+        seen = []
+
+        class Observing(host.NullHost):
+            def observe(self, ctx, doc):
+                seen.append(doc)
+                return host.Observation(caller=Caller.pm("pm-uid"), agents=(), live={}, pm=("pm-uid", True))
+
+        ctx = tools.Context.for_project(self.root, self.env, clock=lambda: "2026-11-18T00:00:00Z", host=Observing())
+        out = tools.call(ctx, "mesh_status", {}).data
+        self.assertEqual(len(seen), 1)
+        self.assertIsNotNone(seen[0])
+        self.assertEqual(out["identity"]["kind"], "pm")
+        self.assertEqual(out["pm"], {"uid": "pm-uid", "running": True})
+        self.assertNotIn("projmux", out)
+
     def test_null_host_reads_answer(self):
         from mesh import tools
 

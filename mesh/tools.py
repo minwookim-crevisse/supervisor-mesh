@@ -31,11 +31,9 @@ from . import (
     identity,
     init,
     layers,
-    liveness,
     metrics,
     pane,
     pin,
-    projmux,
     state,
     status,
     tracker,
@@ -43,7 +41,7 @@ from . import (
     view,
 )
 from .engine import Engine
-from .host import NO_ADAPTER, NULL_HOST, AgentFact, Host
+from .host import NO_ADAPTER, NULL_HOST, Host
 from .model import (
     ITEM_ID_PATTERN,
     ROLE_PATTERN,
@@ -53,7 +51,6 @@ from .model import (
     DispatchSend,
     InvalidArgs,
     Item,
-    LivenessConfig,
     MeshError,
     NewArgs,
     NotInitialized,
@@ -67,7 +64,7 @@ from .model import (
     item_json,
     json_schema,
 )
-from .projmux import Agent, Projmux, ProjmuxUnavailable
+from .projmux import Projmux, ProjmuxUnavailable
 from .store import Store
 from .tmux import Tmux, TmuxFailed, valid_pane_id
 
@@ -496,95 +493,41 @@ def mesh_status(ctx: Context, args: StatusArgs) -> dict:
 
 
 def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
-    """All of `mesh_status`'s I/O (D135). projmux `get agents` is asked ONCE: the caller's identity, the leads and the
-    D102 stall layer read the same answer; when that fetch fails, each of them sees the failure."""
-    agents: tuple[Agent, ...] | ProjmuxUnavailable | None = None
-    if ctx.pmx is not None and ctx.root is not None:
-        try:
-            agents = ctx.pmx.agents()
-        except ProjmuxUnavailable as exc:
-            agents = exc
-    pane = ctx.pane_caller
-    if pane is not None and agents is not None and pane.pmx is ctx.pmx:
-        caller = pane.resolved(agents).caller
-    else:
-        caller = ctx.caller()
+    """All of `mesh_status`'s I/O (D135). The document is read first; then the host is asked ONCE (`host.observe`)
+    for the pane-side facts: for projmux, `get agents` is asked once and the caller's identity, the leads, the pin
+    facts, the liveness rows and the D102 stall layer read the same answer; when that fetch fails, each of them sees
+    the failure."""
     try:
         doc = ctx.store.read().doc
     except NotInitialized:
         doc = None
-    live: dict[str, tuple[str, ...]] | None = None
-    if isinstance(agents, tuple):
-        live = {}
-        for a in ctx.pmx.live_members(ctx.root, agents=agents):
-            if a.role != "pm":
-                live[a.role] = (*live.get(a.role, ()), a.uid)
-    live_hash = None
-    uid, running = pin.facts(doc, agents if isinstance(agents, tuple) else None)
-    if running:  # R3: only a pinned PM that is Running
-        try:
-            session, _ = ctx.pmx.claude_session(uid)
-        except ProjmuxUnavailable:
-            session = None  # a diagnostic: `unknown`, never a refusal
-        live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)
-    answer = agents if isinstance(agents, tuple) else None
+    obs = ctx.host.observe(ctx, doc)
+    caller = obs.caller if obs.caller is not None else ctx.caller()
+    live = obs.live
     return view.Snapshot(
         caller=caller,
         doc=doc,
         live=live,
-        pm=(uid, running),
-        pm_offline=pin.offline_uid(doc, answer),
+        pm=obs.pm,
+        pm_offline=obs.pm_offline,
         companions=companions.present(_home(ctx.env), ctx.root) if ctx.root else {},
         launcher=init.launcher_health(ctx.root, PLUGIN_ROOT) if ctx.root else "missing",
         events=tuple(ctx.store.operator_events()) if doc is not None else (),
-        stalls=tuple(status.stalls(doc, _agent_facts(agents), ctx.root, ctx.clock(), config_or_defaults(ctx)))
+        stalls=tuple(status.stalls(doc, obs.agents or (), ctx.root, ctx.clock(), config_or_defaults(ctx)))
         if doc and ctx.root and live is not None
         else (),
         metrics=want_metrics,
         roles=init.project_roles(ctx.root) if ctx.root else (),
-        pm_live_hash=live_hash,
+        pm_live_hash=obs.pm_live_hash,
         handoff_mtime=_mtime(ctx.root / HANDOFF) if ctx.root else None,
         now=ctx.clock(),
         onboarding=init.onboarding_facts(ctx.root, verify.child_env(ctx.env)) if ctx.root else None,
         worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
-        liveness=_liveness(ctx, doc, live, agents if isinstance(agents, tuple) else None),
-        liveness_units=liveness.units_installed(ctx.root, ctx.env) if ctx.root and doc is not None else None,
-        windows=_windows(answer),
-        readiness=projmux._TRANSIENT[0],  # D128 (Q5): the projmux readiness-timeout refusal
+        liveness=obs.liveness,
+        liveness_units=obs.liveness_units,
+        windows=obs.windows,
+        readiness=obs.readiness,
     )
-
-
-def _windows(agents: tuple[Agent, ...] | None) -> dict[str, str]:
-    """D128: agent uid -> its window uid, from the one agents answer (the first agent of a uid that has one)."""
-    out: dict[str, str] = {}
-    for a in agents or ():
-        if a.window_uid:
-            out.setdefault(a.uid, a.window_uid)
-    return out
-
-
-def _agent_facts(agents: tuple[Agent, ...]) -> tuple[AgentFact, ...]:
-    """The projmux agents answer as the core reads it (`AgentFact`): live = phase Running, idle = an idle
-    interaction kind (`status.IDLE`)."""
-    return tuple(
-        AgentFact(
-            a.uid, a.name, a.role, a.cwd, a.phase == "Running", a.interaction in status.IDLE, a.activity_at, a.worker_of
-        )
-        for a in agents
-    )
-
-
-def _liveness(ctx: Context, doc, live, agents: tuple[Agent, ...] | None) -> tuple[dict, ...]:
-    """D143 W3 (PM ruling Q3): read-only rows from the same agents answer; writes nothing, alerts nobody. A
-    `[liveness]` section that does not parse gives the defaults here (a status call is never refused for it)."""
-    if ctx.root is None or ctx.pmx is None or doc is None:
-        return ()
-    try:
-        cfg = liveness.read_config(ctx.root)
-    except MeshError:
-        cfg = LivenessConfig()
-    events = ctx.store.event_lines()
-    return liveness.rows(doc, live, agents, ctx.pmx, ctx.tmux or Tmux(ctx.env), events, ctx.clock(), cfg)
 
 
 def _worktrees(root: Path, env: Mapping[str, str]) -> view.Worktrees | None:

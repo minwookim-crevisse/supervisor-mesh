@@ -14,11 +14,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import identity, layers, pin, projmux
-from .host import Delivery, FactsProvider
-from .model import NO_FACTS, Caller, CallerKind, Config, Doc, Fact, Facts, LeadAgent, Request
+from . import identity, layers, liveness, pin, projmux, status
+from .host import AgentFact, Delivery, FactsProvider, Observation
+from .model import NO_FACTS, Caller, CallerKind, Config, Doc, Fact, Facts, LeadAgent, LivenessConfig, MeshError, Request
 from .store import Store
-from .projmux import Projmux, ProjmuxUnavailable
+from .projmux import Agent, Projmux, ProjmuxUnavailable
 from .tmux import Tmux
 
 
@@ -70,6 +70,61 @@ class ProjmuxHost:
         """LEAD_AGENT and LEAD_LIVE from projmux's live members (`projmux_facts`)."""
         return projmux_facts(self.pmx, root)
 
+    def observe(self, ctx, doc: Doc | None) -> Observation:
+        """`mesh_status`'s pane-side facts from ONE `get agents` answer (D135): the calling pane resolved from it (when
+        the context's production caller asks this same projmux), the live non-pm leads, the pin facts (D137, A9), the
+        pinned PM's session hash (D127), the windows and readiness pattern (D128) and the liveness rows (D143)."""
+        root = ctx.root
+        agents: tuple[Agent, ...] | ProjmuxUnavailable | None = None
+        if root is not None:
+            try:
+                agents = self.pmx.agents()
+            except ProjmuxUnavailable as exc:
+                agents = exc
+        pane = ctx.pane_caller
+        caller = None
+        if pane is not None and agents is not None and pane.pmx is self.pmx:
+            caller = pane.resolved(agents).caller
+        answer = agents if isinstance(agents, tuple) else None
+        live: dict[str, tuple[str, ...]] | None = None
+        if answer is not None:
+            live = {}
+            for a in self.pmx.live_members(root, agents=answer):
+                if a.role != "pm":
+                    live[a.role] = (*live.get(a.role, ()), a.uid)
+        live_hash = None
+        uid, running = pin.facts(doc, answer)
+        if running:  # R3: only a pinned PM that is Running
+            try:
+                session, _ = self.pmx.claude_session(uid)
+            except ProjmuxUnavailable:
+                session = None  # a diagnostic: `unknown`, never a refusal
+            live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)
+        return Observation(
+            caller=caller,
+            agents=_agent_facts(answer) if answer is not None else None,
+            live=live,
+            pm=(uid, running),
+            pm_offline=pin.offline_uid(doc, answer),
+            pm_live_hash=live_hash,
+            windows=_windows(answer),
+            readiness=projmux._TRANSIENT[0],  # D128 (Q5): the projmux readiness-timeout refusal
+            liveness=self._liveness(ctx, doc, live, answer),
+            liveness_units=liveness.units_installed(root, ctx.env) if root and doc is not None else None,
+        )
+
+    def _liveness(self, ctx, doc, live, agents: tuple[Agent, ...] | None) -> tuple[dict, ...]:
+        """D143 W3 (PM ruling Q3): read-only rows from the same agents answer; writes nothing, alerts nobody. A
+        `[liveness]` section that does not parse gives the defaults here (a status call is never refused for it)."""
+        if ctx.root is None or doc is None:
+            return ()
+        try:
+            cfg = liveness.read_config(ctx.root)
+        except MeshError:
+            cfg = LivenessConfig()
+        events = ctx.store.event_lines()
+        return liveness.rows(doc, live, agents, self.pmx, self.tmux, events, ctx.clock(), cfg)
+
     def deliver(self, target_uid: str, source_uid: str | None, text: str, message_ref: str) -> Delivery:
         """One `projmux agent message send` (`Projmux.send`); the receipt's reason token comes back as is."""
         sent = self.pmx.send(target_uid, source_uid, text, message_ref)
@@ -78,6 +133,26 @@ class ProjmuxHost:
     def transient(self, reason: str | None) -> bool:
         """D93: a projmux refusal reason worth a retry (`projmux.transient`; the reason list stays in projmux)."""
         return projmux.transient(reason)
+
+
+def _windows(agents: tuple[Agent, ...] | None) -> dict[str, str]:
+    """D128: agent uid -> its window uid, from the one agents answer (the first agent of a uid that has one)."""
+    out: dict[str, str] = {}
+    for a in agents or ():
+        if a.window_uid:
+            out.setdefault(a.uid, a.window_uid)
+    return out
+
+
+def _agent_facts(agents: tuple[Agent, ...]) -> tuple[AgentFact, ...]:
+    """The projmux agents answer as the core reads it (`AgentFact`): live = phase Running, idle = an idle
+    interaction kind (`status.IDLE`)."""
+    return tuple(
+        AgentFact(
+            a.uid, a.name, a.role, a.cwd, a.phase == "Running", a.interaction in status.IDLE, a.activity_at, a.worker_of
+        )
+        for a in agents
+    )
 
 
 # ---------------------------------------------------------------- lead facts (moved from facts.py)
