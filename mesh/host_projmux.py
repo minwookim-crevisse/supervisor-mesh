@@ -2,9 +2,9 @@
 the pane layer (projmux, pane, tmux, liveness, identity, pin, confirm) allowed to import it, and no core module imports
 it: the entry points (`mcp_server`, `cli`) build one and hand it to the core in `tools.Context`.
 
-Every member delegates to the pane layer as the core did before the seam; no pin, popup or identity logic lives here.
-WO-0107 moves the core's pane calls behind this class one capability at a time; until the last cut, the core still
-reaches the adapters it holds (`pmx`, `tmux`) through the context.
+Every member delegates to the pane layer as the core did before the seam: the pin rules stay in `pin`, the popup in
+`tmux` (and `confirm`, run by path), identity in `identity`, the keypress in `pane`. What lives here is the glue the
+core held before WO-0107 (the proof check, the popup's pane lookup, the lead facts and the status observation).
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import identity, layers, liveness, pin, projmux, status
-from .host import AgentFact, Delivery, FactsProvider, Observation
+from . import identity, layers, liveness, pane, pin, projmux, status
+from .host import AgentFact, Delivery, FactsProvider, Observation, Popup
 from .model import NO_FACTS, Caller, CallerKind, Config, Doc, Fact, Facts, LeadAgent, LivenessConfig, MeshError, Request
 from .store import Store
+from .tmux import TmuxFailed, valid_pane_id
 from .projmux import Agent, Projmux, ProjmuxUnavailable
 from .tmux import Tmux
 
@@ -81,10 +82,10 @@ class ProjmuxHost:
                 agents = self.pmx.agents()
             except ProjmuxUnavailable as exc:
                 agents = exc
-        pane = ctx.pane_caller
+        origin = ctx.origin_caller
         caller = None
-        if pane is not None and agents is not None and pane.pmx is self.pmx:
-            caller = pane.resolved(agents).caller
+        if isinstance(origin, identity.PaneCaller) and agents is not None and origin.pmx is self.pmx:
+            caller = origin.resolved(agents).caller
         answer = agents if isinstance(agents, tuple) else None
         live: dict[str, tuple[str, ...]] | None = None
         if answer is not None:
@@ -124,6 +125,58 @@ class ProjmuxHost:
             cfg = LivenessConfig()
         events = ctx.store.event_lines()
         return liveness.rows(doc, live, agents, self.pmx, self.tmux, events, ctx.clock(), cfg)
+
+    def popup(self) -> Popup:
+        """The D113 popup on the PM pane's tmux client (the caller's own pane, as projmux reports it)."""
+
+        def popup(argv: list[str], env: Mapping[str, str], timeout_s: float) -> bool:
+            pane_uid = self.env.get(identity.PANE_VAR)
+            if not pane_uid:
+                return False
+            try:
+                tmux_id = next((p.tmux_id for p in self.pmx.panes() if p.uid == pane_uid), None)
+                if not valid_pane_id(tmux_id):  # D116
+                    return False
+                return self.tmux.popup(tmux_id, argv, env, timeout_s)
+            except (ProjmuxUnavailable, TmuxFailed):
+                return False
+
+        return popup
+
+    def check_handover(self, store: Store, agent_uid: str | None, *, refuse, prove, confirm):
+        """D109 / D114 at mesh_init apply: `pin.check_handover` with projmux's agents answer; the core's `prove` binds
+        the re-pin event to pin's token and text."""
+        return pin.check_handover(
+            store,
+            agent_uid,
+            refuse=refuse,
+            prove=lambda rp: prove(rp, (pin.RE_PIN,), pin.RE_PIN_UNBOUND_WHY),
+            agents=self.pmx.agents,
+            confirm=confirm,
+        )
+
+    def apply_pin(self, store: Store, doc: Doc, agent_uid: str, repin):
+        """D109: `pin.apply` on the locked document."""
+        return pin.apply(store, doc, agent_uid, repin)
+
+    def pane_command(self, ctx, caller: Caller, args, *, confirm, render_wait_s: float, proposal_ttl_s: float) -> dict:
+        """D84/D85: one `pane.PaneCommand` over this host's projmux and tmux (it re-checks the caller itself)."""
+        root = ctx.root
+        pc = pane.PaneCommand(
+            ctx.store,
+            self.pmx,
+            self.tmux,
+            root,
+            ctx.env.get(identity.PANE_VAR) or None,
+            ctx.clock(),
+            confirm=confirm,
+            prove=layers.transcript_prover(root, ctx.env, self.pmx.claude_session),
+            render_wait_s=render_wait_s,
+            proposal_ttl_s=proposal_ttl_s,
+        )
+        if args.propose:
+            return pc.propose(caller, args.role, args.command)
+        return pc.send(caller, args.role, args.command, args.event_id, args.item_id)
 
     def deliver(self, target_uid: str, source_uid: str | None, text: str, message_ref: str) -> Delivery:
         """One `projmux agent message send` (`Projmux.send`); the receipt's reason token comes back as is."""

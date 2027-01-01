@@ -10,7 +10,7 @@ All eleven are real: `mesh_status`, `mesh_metrics` (the D90 counters, `mesh/metr
 
 Access ('any', 'pm', 'per table') is documentation. ENFORCEMENT is the table for every verb (who may do what from which
 phase: one source) and `read_only` for the tools that never write. An UNKNOWN caller reads; every verb is refused and
-recorded (D82). Identity comes from the calling projmux pane (`identity`) only.
+recorded (D82). Identity comes from the host's resolver only (for the projmux host: the calling pane).
 """
 
 from __future__ import annotations
@@ -28,12 +28,9 @@ from . import (
     facts,
     git,
     hints,
-    identity,
     init,
     layers,
     metrics,
-    pane,
-    pin,
     state,
     status,
     tracker,
@@ -64,9 +61,7 @@ from .model import (
     item_json,
     json_schema,
 )
-from .projmux import Projmux, ProjmuxUnavailable
 from .store import Store
-from .tmux import Tmux, TmuxFailed, valid_pane_id
 
 ToolRefused = layers.RefusedError  # one refusal type for every tool (D95)
 ToolResult = layers.ToolResult
@@ -100,23 +95,13 @@ class Context:
     root: Path | None = None
     env: Mapping[str, str] = field(default_factory=dict)
     host: Host = NULL_HOST  # chosen by the entry point; the core never imports one (WO-0107)
-    # the production caller (the calling pane), kept across `layers.once_per_request` so `mesh_status` can resolve it
-    # from the agents answer it already fetched (D135); None for an injected caller
-    pane_caller: identity.PaneCaller | None = None
+    # the caller as built, kept across `layers.once_per_request` so the host's `observe` can resolve the production
+    # caller from the agents answer it already fetched (D135)
+    origin_caller: object | None = None
 
     def __post_init__(self) -> None:
-        if self.pane_caller is None and isinstance(self.caller, identity.PaneCaller):
-            self.pane_caller = self.caller
-
-    # WO-0107 interim: the projmux host's adapters, None for a host without them (the null host). The later cuts
-    # move each use behind a host capability and drop these two.
-    @property
-    def pmx(self) -> Projmux | None:
-        return getattr(self.host, "pmx", None)
-
-    @property
-    def tmux(self) -> Tmux | None:
-        return getattr(self.host, "tmux", None)
+        if self.origin_caller is None:
+            self.origin_caller = self.caller
 
     @classmethod
     def for_project(
@@ -391,36 +376,35 @@ class OutsideRoot(MeshError):  # noqa: N818
 
 
 def _pin_check(ctx: Context, caller: Caller):
-    """D109 / D114 at mesh_init apply (`pin.check_handover`): None, or the pending re-pin to apply. This supplies the
-    effects: the refusal, the operator binding of the re-pin event, projmux's agents answer and the D113 code."""
+    """D109 / D114 at mesh_init apply (the host's `check_handover`; for projmux `pin.check_handover`): None, or the
+    pending re-pin to apply. This supplies the effects: the refusal, the operator binding of the re-pin event (with the
+    host's tokens and text) and the D113 code."""
 
     def refuse(code: RefusalCode, detail: str, rule: str | None = None):
         _refuse(ctx, "mesh_init", code, detail, caller, rule)
 
-    def prove(rp) -> None:
+    def prove(rp, tokens: tuple[str, ...], unbound: str) -> None:
         event = layers.resolve_event(ctx.store, rp.event_id, event_prover(ctx))  # D123: may prove the candidate
-        bound = layers.bind_event(
-            ctx.store.read().doc, event, fresh=False, tokens=(pin.RE_PIN,), unbound=pin.RE_PIN_UNBOUND_WHY
-        )
+        bound = layers.bind_event(ctx.store.read().doc, event, fresh=False, tokens=tokens, unbound=unbound)
         if isinstance(bound, layers.Unbound):
             refuse(bound.code, bound.detail)
 
-    return pin.check_handover(
+    return ctx.host.check_handover(
         ctx.store,
         caller.agent_uid,
         refuse=refuse,
         prove=prove,
-        agents=lambda: _root_and_pmx(ctx)[1].agents(),
         confirm=lambda: _confirm(ctx, caller, "mesh_init"),
     )
 
 
 def _pin(ctx: Context, caller: Caller, repin) -> None:
-    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin (`pin.apply`)."""
+    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin (the host's
+    `apply_pin`; for projmux `pin.apply`)."""
     if caller.kind is not CallerKind.PM or not caller.agent_uid or not ctx.store.initialized():
         return
     with ctx.store.locked() as txn:
-        doc = pin.apply(ctx.store, txn.doc, caller.agent_uid, repin)
+        doc = ctx.host.apply_pin(ctx.store, txn.doc, caller.agent_uid, repin)
         if doc is not None:
             txn.commit(doc)
 
@@ -434,27 +418,9 @@ def event_prover(ctx: Context) -> layers.Prover | None:
     return layers.transcript_prover(ctx.root, ctx.env, live_session)
 
 
-def _pm_popup(ctx: Context) -> Callable[[list[str], Mapping[str, str], float], bool]:
-    """The D113 popup on the PM pane's tmux client (the caller's own pane, as projmux reports it)."""
-
-    def popup(argv: list[str], env: Mapping[str, str], timeout_s: float) -> bool:
-        pane_uid = ctx.env.get(identity.PANE_VAR)
-        if not pane_uid or ctx.pmx is None:
-            return False
-        try:
-            tmux_id = next((p.tmux_id for p in ctx.pmx.panes() if p.uid == pane_uid), None)
-            if not valid_pane_id(tmux_id):  # D116
-                return False
-            return (ctx.tmux or Tmux(ctx.env)).popup(tmux_id, argv, env, timeout_s)
-        except (ProjmuxUnavailable, TmuxFailed):
-            return False
-
-    return popup
-
-
 def _confirm(ctx: Context, caller: Caller, subject: str, item_id: str | None = None) -> None:
-    """D113: refused unless the operator types the one-time popup code."""
-    why = layers.confirm(_pm_popup(ctx), config_or_defaults(ctx).confirm_timeout_s)
+    """D113: refused unless the operator types the one-time popup code (shown by the host's popup)."""
+    why = layers.confirm(ctx.host.popup(), config_or_defaults(ctx).confirm_timeout_s)
     if why is not None:
         layers.refuse(
             ctx.store,
@@ -739,14 +705,6 @@ def _adapters(ctx: Context) -> tuple[Path, Host]:
     return ctx.root, ctx.host
 
 
-def _root_and_pmx(ctx: Context) -> tuple[Path, Projmux]:
-    """WO-0107 interim (until the pin check and pane_command move behind the host): the projmux adapter they drive."""
-    if ctx.root is None or ctx.pmx is None:
-        raise MeshError(NO_ADAPTER)
-    return ctx.root, ctx.pmx
-
-
-
 @tool(
     "work_transition",
     "Apply a lifecycle verb to an item. The transition table decides who may do what from which phase "
@@ -797,23 +755,21 @@ def tracker_render(ctx: Context, args: RenderArgs) -> dict:
     "pm",
 )
 def pane_command(ctx: Context, args: PaneCommandArgs) -> dict:
-    root, pmx = _root_and_pmx(ctx)
+    _adapters(ctx)
     caller = ctx.caller()
-    pc = pane.PaneCommand(
-        ctx.store,
-        pmx,
-        ctx.tmux or Tmux(ctx.env),
-        root,
-        ctx.env.get(identity.PANE_VAR) or None,
-        ctx.clock(),
+    if caller.kind is not CallerKind.PM:  # the first guard, here so it holds without a pane layer (the null host)
+        rule = layers.caller_rule(caller)  # D141: why the caller is not the PM
+        detail = layers.with_rule(layers.PANE_PM_ONLY, rule)
+        _refuse(ctx, "pane_command", RefusalCode.CALLER_NOT_PM, detail, caller, rule)
+    cfg = config_or_defaults(ctx)
+    return ctx.host.pane_command(
+        ctx,
+        caller,
+        args,
         confirm=lambda: _confirm(ctx, caller, "pane_command"),
-        prove=layers.transcript_prover(root, ctx.env, pmx.claude_session),
-        render_wait_s=config_or_defaults(ctx).pane_render_wait_s,
-        proposal_ttl_s=config_or_defaults(ctx).pane_proposal_ttl_s,
+        render_wait_s=cfg.pane_render_wait_s,
+        proposal_ttl_s=cfg.pane_proposal_ttl_s,
     )
-    if args.propose:
-        return pc.propose(caller, args.role, args.command)
-    return pc.send(caller, args.role, args.command, args.event_id, args.item_id)
 
 
 @tool(

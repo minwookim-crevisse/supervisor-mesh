@@ -333,7 +333,7 @@ class RenderWaitTests(PaneCase):
     def direct(self, command, wait=3.0):
         ctx, clock = self.ctx(), FakeClock()
         pc = pane.PaneCommand(
-            ctx.store, ctx.pmx, ctx.tmux, ctx.root, None, ctx.clock(), render_wait_s=wait, now=clock.now,
+            ctx.store, ctx.host.pmx, ctx.host.tmux, ctx.root, None, ctx.clock(), render_wait_s=wait, now=clock.now,
             sleep=clock.sleep,
         )  # fmt: skip
         ev = self.event(f"run {command}")
@@ -394,7 +394,7 @@ class RenderWaitTests(PaneCase):
         tmux.Tmux.capture = flaky
         try:
             pc = pane.PaneCommand(
-                ctx.store, ctx.pmx, ctx.tmux, ctx.root, None, ctx.clock(), render_wait_s=3, now=clock.now,
+                ctx.store, ctx.host.pmx, ctx.host.tmux, ctx.root, None, ctx.clock(), render_wait_s=3, now=clock.now,
                 sleep=clock.sleep,
             )  # fmt: skip
             with self.assertRaises(pane.PaneAborted):

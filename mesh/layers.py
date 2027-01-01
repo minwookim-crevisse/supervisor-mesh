@@ -470,6 +470,9 @@ ANCESTRY_WHY = (
 )
 
 
+PANE_PM_ONLY = "only the PM types into a lead's pane (D84)"  # pane_command's caller_not_pm text (tools and pane)
+
+
 def caller_rule(caller: Caller) -> str:
     """D141: why `caller` is not the PM, as the fixed code a caller_not_pm refusal carries: an UNKNOWN caller's own
     rule (resolve, ancestry or the pin verdict) or `unknown_caller` (an injected UNKNOWN without one); any other caller

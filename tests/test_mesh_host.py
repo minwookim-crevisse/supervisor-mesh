@@ -182,6 +182,8 @@ class HostSkeletonTests(unittest.TestCase):
             ("mesh_init", {"apply": True, "plan_id": "p"}),
             ("tracker_render", {}),
             ("companions_install", {"event_id": "E-1"}),
+            ("pane_command", {"role": "backend", "command": "/x"}),
+            ("pane_command", {"role": "backend", "command": "/x", "propose": True}),
         ):
             err = self.refused_as_today(name, args)
             self.assertEqual((err["reason"], err["rule"]), ("caller_not_pm", "unknown_caller"), name)
@@ -287,8 +289,14 @@ class HostSkeletonTests(unittest.TestCase):
         self.assertTrue(ph.panes)
         ctx = tools.Context.for_project(self.root, self.env, host=ph)
         self.assertIs(ctx.host, ph)
-        self.assertIs(ctx.pmx, ph.pmx)
-        self.assertIs(ctx.tmux, ph.tmux)
+        self.assertIsNotNone(ph.pmx)
+        self.assertIsNotNone(ph.tmux)
+        for gone in ("pmx", "tmux", "pane_caller"):  # C5f: the context holds the host, not its adapters
+            self.assertFalse(hasattr(ctx, gone), gone)
+        self.assertIs(ctx.origin_caller, ctx.caller)
+
+    def test_tools_imports_no_pane_module(self):
+        self.assertEqual(imported_modules("tools") & SEVEN, set())
 
     def test_no_core_module_imports_the_adapter(self):
         entry = {"cli", "mcp_server"}
