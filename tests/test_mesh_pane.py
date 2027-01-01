@@ -436,5 +436,46 @@ class RenderWaitConfigTests(unittest.TestCase):
                 store.parse_config(f"[pane_command]\nrender_wait_s = {value}\n")
 
 
+
+# ================================================================ D116 (F10, C5): tmux targets and the clear-line key
+# (moved from tests/test_mesh_security_wo0023.py, WO-0107 T2)
+class D116TmuxTargetTests(PaneCase):
+    def test_c3_a_runtime_id_not_of_the_form_percent_digits_is_target_invalid(self):
+        # adopted from guardtests/test_guard_pane.py::test_c3_runtime_id_not_of_the_form_percent_digits (red on F10)
+        for n, runtime in enumerate(("sess:1", "-t", "%1;x", "=s:0.0", "%", "%1 ", "%-1")):
+            with self.subTest(runtime=runtime):
+                st = self.fakes.load()
+                st["agents"] = [a for a in st["agents"] if a["metadata"]["labels"].get("role") == "pm"]
+                self.fakes.save()
+                self.fakes.agent(f"x{n}-uid", "backend", self.root, pane=f"pane-x{n}", tmux_id=runtime)
+                before = len(self.fakes.calls("tmux"))
+                out = self.pc("/compact", self.event("run /compact"))
+                self.refused(out, "target_invalid")
+                self.assertEqual(self.fakes.calls("tmux")[before:], [])  # tmux never saw the bad target
+
+    def clears(self):
+        return [a for a in self.fakes.calls("tmux") if "send-keys" in a and a[-1] == "C-u"]
+
+    def test_c5_a_trust_prompt_after_typing_gets_no_enter_and_no_clear_line_key(self):
+        # adopted from guardtests/test_guard_pane.py::test_c5_trust_prompt_after_typing_enter_is_never_sent (+ D116)
+        (self.root / ".mesh" / "config.toml").write_text("[pane_command]\nrender_wait_s = 0.2\n")  # D125: short poll
+        for screen in (TRUST_SCREEN, PERMISSION_SCREEN):
+            with self.subTest(screen=screen[:20]):
+                self.screen(
+                    screen=ready_screen(), box="", next_screens=[ready_screen(), ready_screen(), screen, screen]
+                )
+                out = self.pc("/compact", self.event("run /compact"))
+                self.assertEqual(out.data["error"]["code"], "pane_aborted", out.data)
+                self.assertEqual([a for a in self.fakes.calls("tmux") if a[-1] == "Enter"], [])
+                self.assertEqual(self.clears(), [])  # C-u into a dialog could act on it
+
+    def test_c5_the_clear_line_key_is_sent_when_the_prompt_line_is_visible(self):
+        (self.root / ".mesh" / "config.toml").write_text("[pane_command]\nrender_wait_s = 0.2\n")  # D125: short poll
+        self.screen(swallow=True)  # the text never reaches the box: the prompt stays visible and empty-looking
+        self.screen(next_screens=[ready_screen(), ready_screen(), ready_screen("noise"), ready_screen("noise")])
+        out = self.pc("/compact", self.event("run /compact"))
+        self.assertEqual(out.data["error"]["code"], "pane_aborted", out.data)
+        self.assertEqual(len(self.clears()), 1)
+
 if __name__ == "__main__":
     unittest.main()
