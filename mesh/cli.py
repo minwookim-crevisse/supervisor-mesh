@@ -14,6 +14,11 @@
     mesh ledger convert --from MD --to CSV --columns MAP [--values MAP] [--defaults MAP]
                                                        WO-0098: a markdown table ledger to the CSV ledger. A MAP is
                                                        JSON text when it starts with `{`, else a file path (WO-0101)
+    mesh ruling record --question Q --decision D --by pm|operator --category C --reversible yes|no
+         [--option O ...] [--recommendation TEXT --recommended-by NAME --outcome O [--recommendation-short S]]
+         [--order ID] [--base-commit SHA] [--locator TEXT]
+                                                       WO-0101: append one ruling to .mesh/rulings.jsonl (the base
+                                                       commit defaults to the project's git HEAD); prints the record
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -53,8 +58,8 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import graph, identity, layers, ledger, liveness, pin, tools  # noqa: E402
-from mesh.model import CallerKind, MeshError, NotInitialized  # noqa: E402
+from mesh import git, graph, identity, layers, ledger, liveness, pin, rulings, tools  # noqa: E402
+from mesh.model import Busy, CallerKind, MeshError, NotInitialized  # noqa: E402
 from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import HookRefused, Store  # noqa: E402
 from mesh.tmux import Tmux  # noqa: E402
@@ -151,7 +156,55 @@ def parser() -> argparse.ArgumentParser:
     lc.add_argument("--columns", type=_map_arg, required=True, help="source header -> ledger column" + maps)
     lc.add_argument("--values", type=_map_arg, default=None, help="ledger column -> {source value: value}" + maps)
     lc.add_argument("--defaults", type=_map_arg, default=None, help="ledger column -> constant for empty cells" + maps)
+    ru = sub.add_parser("ruling", help="WO-0101: rulings recorded when they are made (.mesh/rulings.jsonl)")
+    ru_sub = ru.add_subparsers(dest="ruling_command", required=True, metavar="<ruling command>")
+    rr = ru_sub.add_parser("record", help="append one ruling (append-only, under the state lock)")
+    rr.add_argument("--question", required=True, help="the question in neutral words, with the facts the asker had")
+    rr.add_argument("--option", dest="options", action="append", default=None, help="one option; repeat, in order")
+    rr.add_argument("--recommendation", help="the recommendation in full, as written (at most 1200 characters)")
+    rr.add_argument("--recommendation-short", dest="recommendation_short", help="a short form (default: the full text)")
+    rr.add_argument("--recommended-by", dest="recommended_by", help="who made the recommendation (a name as given)")
+    rr.add_argument("--outcome", choices=rulings.OUTCOMES[:3], help="the ruling against the recommendation")
+    rr.add_argument("--decision", required=True, help="the ruling")
+    rr.add_argument("--by", required=True, choices=rulings.DECIDERS, help="who decided (as given, not checked)")
+    rr.add_argument("--category", required=True, choices=rulings.CATEGORIES)
+    rr.add_argument("--reversible", required=True, choices=["yes", "no"])
+    rr.add_argument("--order", help="the work item (WO-NNNN), or DEC-NNNN / D<n>, if any")
+    rr.add_argument("--base-commit", dest="base_commit", help="the commit the question stands on (default: HEAD)")
+    rr.add_argument("--locator", help="where the question came up (a report or order section), added to source")
     return ap
+
+
+def ruling_command(ns: argparse.Namespace, env) -> int:
+    """`mesh ruling record`: exit 0 appended (the record on stdout), 1 refused (the problems on stdout), 2 not a mesh
+    project or the lock is busy."""
+    root = _root(env)
+    base = ns.base_commit or git.head(root, env)
+    try:
+        record = rulings.append(
+            root / ".mesh",
+            question=ns.question,
+            decision=ns.decision,
+            by=ns.by,
+            category=ns.category,
+            reversible=ns.reversible == "yes",
+            base_commit=base,
+            order=ns.order,
+            options=ns.options,
+            recommendation=ns.recommendation,
+            recommended_by=ns.recommended_by,
+            recommendation_short=ns.recommendation_short,
+            outcome=ns.outcome,
+            locator=ns.locator,
+        )
+    except rulings.RulingRefused as refused:
+        sys.stdout.write(json.dumps({"ok": False, "problems": refused.problems}, ensure_ascii=False) + "\n")
+        return 1
+    except (NotInitialized, Busy) as exc:
+        layers.log(f"ruling record: {exc}")
+        return 2
+    sys.stdout.write(json.dumps({"ok": True, "record": record}, ensure_ascii=False, sort_keys=True) + "\n")
+    return 0
 
 
 def ledger_command(ns: argparse.Namespace) -> int:
@@ -369,6 +422,8 @@ def main(argv=None, env=None) -> int:
         return graph_command(ns)
     if ns._tool == "ledger":
         return ledger_command(ns)
+    if ns._tool == "ruling":
+        return ruling_command(ns, env)
     return call_tool(ns._tool, ns, env)
 
 

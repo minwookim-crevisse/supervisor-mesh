@@ -5,13 +5,37 @@ their constants. scripts/eval_rulings.py applies exactly these (moved here from 
 `.mesh/rulings.jsonl` and this repo's eval set are checked by one copy of the rules. Two profiles (Must 1, amended):
 `eval` (the default: an eval case, exactly the rules the script applied before the move) and `record` (a decision-time
 record: the curation fields `CURATION_FIELDS` are absent and `order` is optional; every other rule is the same).
+
+    append(mesh_dir, question=..., decision=..., by=..., category=..., reversible=..., base_commit=..., ...)
+        Must 2: one ruling appended to <mesh_dir>/rulings.jsonl under the state lock (`Store.locked`, so only in an
+        initialised project), as one write of one line. The id is R-NNNN, one above the highest id any line of the
+        file ever held (read from the raw text, so a hand-edited or torn line still counts): ids are never reused.
+        The new line must pass the `record` profile, else RulingRefused lists the problems and nothing is written.
+        The decider (`by`: pm or operator) and the recommender are names as given, never checked (caller-free
+        transitions rule 3). A curated eval case is a copy of a record plus the curation fields; the record itself is
+        never edited.
+
+How each field of a record is filled at decision time (the curation fields are absent; nobody has judged them yet):
+  id                        assigned under the lock            order       the work item or DEC-/D<n>, if given
+  base_commit               given, else the caller's git HEAD  question    given
+  options                   given (in the asker's order)       ruling      {decision, by} given
+  lead_recommendation_full  the recommendation as given        lead_recommendation  the short form, else the full text
+  recommendation_source     who made the recommendation        recommendation_outcome  given; no_recommendation if none
+  category, reversible      given (operating_model: never reversible)
+  source                    SOURCE, plus the caller's locator (the report or order section) if given
+
+Imports only the store: nothing of the pane layer (projmux, pane, tmux, liveness, identity, pin, confirm), no process.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
+
+from .model import NotInitialized
+from .store import FILE_MODE, Store
 
 CATEGORIES = ("wording_ux", "stored_format", "test_scope", "security_boundary",
               "cleanup_excusal", "scope_cut", "layout_path", "failure_handling",
@@ -199,3 +223,107 @@ def validate(records: list[dict], profile: str = "eval") -> list[str]:
     return out
 
 
+
+
+# ---------------------------------------------------------------- the decision-time record (Must 2)
+RULINGS = "rulings.jsonl"
+SOURCE = ".mesh/rulings.jsonl (recorded at decision time)"
+ID_MAX = 9999  # ID_RE is exactly four digits
+_ID_IN_TEXT = re.compile(r'(?<!\\)"id"\s*:\s*"R-(\d{4})"')
+
+
+class RulingRefused(ValueError):  # noqa: N818
+    """The ruling was not appended; `problems` says why, one fixed text per problem."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("; ".join(problems))
+        self.problems = list(problems)
+
+
+def _usage_problems(a: dict) -> list[str]:
+    out = []
+    rec = a["recommendation"]
+    if rec is not None and a["recommended_by"] is None:
+        out.append("a recommendation needs the name of who made it (recommended_by)")
+    if rec is not None and a["outcome"] is None:
+        out.append("a recommendation needs its outcome (unchanged, changed_detail or overturned)")
+    if rec is None and a["outcome"] is not None:
+        out.append("an outcome is given but no recommendation")
+    if rec is None and a["recommended_by"] is not None:
+        out.append("a recommender is given but no recommendation")
+    if a["category"] == "operating_model" and a["reversible"] is True:
+        out.append("an operating_model ruling is never reversible")
+    if a["base_commit"] is None:
+        out.append("no base commit: give one, or record from inside a git repository")
+    return out
+
+
+def build(number: int, a: dict) -> dict:
+    """PURE: the record for id R-<number> from the given fields (None = not given, and then absent)."""
+    r: dict = {"id": f"R-{number:04d}"}
+    if a["order"] is not None:
+        r["order"] = a["order"]
+    if a["base_commit"] is not None:
+        r["base_commit"] = a["base_commit"]
+    r["question"] = a["question"]
+    if a["options"] is not None:
+        r["options"] = list(a["options"])
+    if a["recommendation"] is not None:
+        r["lead_recommendation"] = a["recommendation_short"] or a["recommendation"]
+        r["lead_recommendation_full"] = a["recommendation"]
+        if a["recommended_by"] is not None:
+            r["recommendation_source"] = a["recommended_by"]
+    r["recommendation_outcome"] = a["outcome"] or ("no_recommendation" if a["recommendation"] is None else "")
+    r["ruling"] = {"decision": a["decision"], "by": a["by"]}
+    r["category"] = a["category"]
+    r["reversible"] = a["reversible"]
+    r["source"] = SOURCE + (f"; {a['locator']}" if a["locator"] else "")
+    return r
+
+
+def append(
+    mesh_dir: Path,
+    *,
+    question: str,
+    decision: str,
+    by: str,
+    category: str,
+    reversible: bool,
+    base_commit: str | None,
+    order: str | None = None,
+    options: list[str] | None = None,
+    recommendation: str | None = None,
+    recommended_by: str | None = None,
+    recommendation_short: str | None = None,
+    outcome: str | None = None,
+    locator: str | None = None,
+) -> dict:
+    """Append one ruling; returns the record written. RulingRefused: nothing written. NotInitialized / Busy: from
+    the store (no state.json; the lock is held past its timeout)."""
+    given = dict(locals())
+    store = Store(mesh_dir)
+    path = store.dir / RULINGS
+    if not store.initialized():  # before the lock: it would create state.lock in a directory that may not exist
+        raise NotInitialized("no .mesh/state.json", hint="run mesh_init")
+    with store.locked():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = ""
+        number = max((int(n) for n in _ID_IN_TEXT.findall(text)), default=0) + 1
+        if number > ID_MAX:
+            raise RulingRefused([f"the ids R-0001..R-{ID_MAX} are used up"])
+        record = build(number, given)
+        problems = _usage_problems(given) + validate_record(record, profile="record")
+        if problems:
+            raise RulingRefused(problems)
+        line = json.dumps(record, sort_keys=True) + "\n"  # ASCII: no U+2028 that a line splitter would cut at
+        if text and not text.endswith("\n"):
+            line = "\n" + line  # a torn last line stays as it is; the new record starts a line of its own
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, FILE_MODE)
+        try:
+            os.write(fd, line.encode("utf-8"))  # one write() of one line
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    return record

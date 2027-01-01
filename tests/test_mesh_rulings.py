@@ -3,9 +3,13 @@ scripts/eval_rulings.py applies (one copy, not two) and appends rulings to `.mes
 here."""
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 
 from _helpers import ROOT
 
@@ -14,6 +18,10 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import eval_rulings as ev  # noqa: E402
 
 from mesh import rulings  # noqa: E402
+from mesh.store import Store  # noqa: E402
+
+CLI = ROOT / "mesh" / "cli.py"
+SHA = "b" * 40
 
 
 class SharedRulesTests(unittest.TestCase):
@@ -91,6 +99,166 @@ class ProfileTests(unittest.TestCase):
     def test_an_unknown_profile_is_an_error(self):
         with self.assertRaises(ValueError):
             rulings.validate([record()], profile="other")
+
+
+def given(**over):
+    """The arguments of one append, as the decider gives them."""
+    g = {
+        "question": "Where does the ledger file live?", "options": ["docs/", ".mesh/"],
+        "recommendation": "Under docs/, next to the tracker.", "recommended_by": "backend lead",
+        "outcome": "unchanged", "decision": "Under docs/.", "by": "pm", "category": "layout_path",
+        "reversible": True, "order": "WO-0001", "base_commit": SHA,
+    }
+    g.update(over)
+    return g
+
+
+class ProjectCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "proj"
+        self.mesh = self.root / ".mesh"
+        Store(self.mesh).create()
+        self.path = self.mesh / rulings.RULINGS
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def lines(self):
+        return [json.loads(x) for x in self.path.read_text(encoding="utf-8").split("\n") if x]
+
+
+class AppendTests(ProjectCase):
+    """Must 2: one ruling appended per call, under the state lock, ids never reused."""
+
+    def test_an_appended_ruling_is_a_valid_record(self):
+        rec = rulings.append(self.mesh, **given())
+        self.assertEqual(rec["id"], "R-0001")
+        self.assertEqual(self.lines(), [rec])
+        self.assertEqual(rulings.validate(self.lines(), profile="record"), [])
+        self.assertEqual(rec["lead_recommendation_full"], "Under docs/, next to the tracker.")
+        self.assertEqual(rec["recommendation_source"], "backend lead")
+        self.assertEqual(rec["ruling"], {"decision": "Under docs/.", "by": "pm"})
+        self.assertEqual(rec["source"], rulings.SOURCE)
+        self.assertFalse(set(rec) & set(rulings.CURATION_FIELDS))
+        curated = {**rec, "clean": True, "eval_priority": 1}
+        self.assertEqual(rulings.validate([curated], profile="eval"), [])
+
+    def test_ids_follow_the_highest_id_ever_written(self):
+        rulings.append(self.mesh, **given())
+        with open(self.path, "a", encoding="utf-8") as fh:  # a hand-written line, then a torn one with a higher id
+            fh.write('{"id": "R-0007", "question": "x"}\n{"id": "R-0009", "ques')
+        rec = rulings.append(self.mesh, **given())
+        self.assertEqual(rec["id"], "R-0010")
+        text = self.path.read_text(encoding="utf-8")
+        self.assertTrue(text.endswith("\n"))
+        self.assertEqual(json.loads(text.split("\n")[-2])["id"], "R-0010")  # on a line of its own
+
+    def test_no_recommendation_and_no_order(self):
+        rec = rulings.append(self.mesh, **given(recommendation=None, recommended_by=None, outcome=None, order=None,
+                                               options=None))
+        self.assertEqual(rec["recommendation_outcome"], "no_recommendation")
+        for key in ("order", "options", "lead_recommendation", "lead_recommendation_full", "recommendation_source"):
+            self.assertNotIn(key, rec)
+        self.assertEqual(rulings.validate(self.lines(), profile="record"), [])
+
+    def test_a_locator_is_added_to_the_source(self):
+        rec = rulings.append(self.mesh, **given(locator="docs/reports/WO-0001-backend.md Questions"))
+        self.assertEqual(rec["source"], rulings.SOURCE + "; docs/reports/WO-0001-backend.md Questions")
+
+    def refused(self, **over):
+        with self.assertRaises(rulings.RulingRefused) as cm:
+            rulings.append(self.mesh, **given(**over))
+        self.assertFalse(self.path.exists())  # nothing was written
+        return cm.exception.problems
+
+    def test_refusals_write_nothing(self):
+        self.assertIn("a recommendation needs the name of who made it (recommended_by)",
+                      self.refused(recommended_by=None))
+        self.assertIn("a recommendation needs its outcome (unchanged, changed_detail or overturned)",
+                      self.refused(outcome=None))
+        self.assertIn("an outcome is given but no recommendation", self.refused(recommendation=None,
+                                                                              recommended_by=None))
+        self.assertIn("a recommender is given but no recommendation", self.refused(recommendation=None,
+                                                                                outcome=None))
+        self.assertIn("an operating_model ruling is never reversible",
+                      self.refused(category="operating_model", reversible=True))
+        self.assertIn("no base commit: give one, or record from inside a git repository",
+                      self.refused(base_commit=None))
+        self.assertIn("R-0001: category 'nope' not in the enum", self.refused(category="nope"))
+        self.assertIn("R-0001: redaction: home path", self.refused(question="see /home/someone/notes"))
+
+    def test_an_over_long_recommendation_names_the_cap_and_the_length(self):
+        problems = self.refused(recommendation="x" * 1201)
+        self.assertIn("R-0001: lead_recommendation_full is 1201 characters (at most 1200)", problems)
+
+    def test_an_order_that_is_no_item_is_recorded(self):  # PM ruling C: never refused for its order
+        for order in ("DEC-0001", "D12", "WO-0099"):
+            self.assertEqual(rulings.append(self.mesh, **given(order=order))["order"], order)
+
+    def test_an_uninitialised_project_is_refused_by_the_store(self):
+        from mesh.model import NotInitialized
+
+        with self.assertRaises(NotInitialized):
+            rulings.append(Path(self._tmp.name) / "nowhere" / ".mesh", **given())
+
+
+def cli_args(**over):
+    g = given(**over)
+    args = ["ruling", "record", "--question", g["question"], "--decision", g["decision"], "--by", g["by"],
+            "--category", g["category"], "--reversible", "yes" if g["reversible"] else "no",
+            "--base-commit", g["base_commit"]]
+    for o in g["options"] or ():
+        args += ["--option", o]
+    for key, flag in (("recommendation", "--recommendation"), ("recommended_by", "--recommended-by"),
+                      ("outcome", "--outcome"), ("order", "--order")):
+        if g[key] is not None:
+            args += [flag, g[key]]
+    return args
+
+
+class CliTests(ProjectCase):
+    def cli(self, *argv):
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}
+        return subprocess.run([sys.executable, str(CLI), *argv], capture_output=True, text=True, timeout=30, env=env)
+
+    def test_record_through_the_command_passes_the_eval_rules(self):
+        done = self.cli(*cli_args())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)
+        self.assertEqual(out["record"]["id"], "R-0001")
+        self.assertEqual(self.lines(), [out["record"]])
+        curated = self.mesh.parent / "curated.jsonl"
+        curated.write_text(json.dumps({**out["record"], "clean": True, "eval_priority": 1}) + "\n", encoding="utf-8")
+        ev_run = subprocess.run([sys.executable, str(ROOT / "scripts" / "eval_rulings.py"), str(curated)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(ev_run.returncode, 0, ev_run.stdout)
+        self.assertIn("valid: 1 records", ev_run.stdout)
+
+    def test_a_refusal_exits_1_and_lists_the_problems(self):
+        done = self.cli(*cli_args(category="operating_model", reversible=True))
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(json.loads(done.stdout)["problems"], ["an operating_model ruling is never reversible"])
+        self.assertFalse(self.path.exists())
+
+    def test_two_processes_at_once_leave_two_valid_lines(self):
+        store = Store(self.mesh)
+        with store.locked():  # both start while the lock is held, so both must wait for it
+            procs = [
+                subprocess.Popen([sys.executable, str(CLI), *cli_args(decision=f"Decision {n}.")],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)})
+                for n in (1, 2)
+            ]
+            time.sleep(0.5)
+            self.assertFalse(self.path.exists())
+        results = [p.communicate(timeout=30) + (p.returncode,) for p in procs]
+        self.assertEqual([r[2] for r in results], [0, 0], results)
+        lines = self.lines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(sorted(r["id"] for r in lines), ["R-0001", "R-0002"])
+        self.assertEqual(sorted(r["ruling"]["decision"] for r in lines), ["Decision 1.", "Decision 2."])
+        self.assertEqual(rulings.validate(lines, profile="record"), [])
 
 
 class IsolationTests(unittest.TestCase):
