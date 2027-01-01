@@ -292,6 +292,43 @@ class CliTests(unittest.TestCase):
         bad = self.cli("ledger", "convert", "--from", str(src), "--to", str(self.tmp / "x.csv"), "--columns", "[1]")
         self.assertEqual(bad.returncode, 2)
 
+    def test_convert_takes_the_maps_from_files(self):
+        """WO-0101 Must 5: a map argument is JSON text when it starts with `{` (after blanks), otherwise a file path."""
+        src = self.tmp / "rules.md"
+        src.write_text(MD, encoding="utf-8")
+        maps = {"columns": WHEN, "values": VALUES, "defaults": DEFAULTS}
+        for name, value in maps.items():
+            (self.tmp / f"{name}.json").write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
+        as_text = ["--columns", json.dumps(WHEN), "--values", json.dumps(VALUES), "--defaults", json.dumps(DEFAULTS)]
+        as_files = [arg for name in maps for arg in (f"--{name}", str(self.tmp / f"{name}.json"))]
+        relative = [arg for name in maps for arg in (f"--{name}", f"{name}.json")]  # cwd is self.tmp
+        padded = ["--columns", "  " + json.dumps(WHEN), "--values", "\n" + json.dumps(VALUES), "--defaults",
+                  "\t" + json.dumps(DEFAULTS)]
+        runs = {}
+        for label, args in (("text", as_text), ("files", as_files), ("relative", relative), ("padded", padded)):
+            out = self.tmp / f"{label}.csv"
+            done = self.cli("ledger", "convert", "--from", str(src), "--to", str(out), *args)
+            self.assertEqual(done.returncode, 1, label + done.stderr)  # some rows do not fit, as in test_convert
+            runs[label] = (json.loads(done.stdout), out.read_text(encoding="utf-8"))
+        self.assertEqual(runs["files"], runs["text"])
+        self.assertEqual(runs["relative"], runs["text"])
+        self.assertEqual(runs["padded"], runs["text"])
+
+    def test_a_map_path_that_cannot_be_read_is_a_usage_error(self):
+        src = self.tmp / "rules.md"
+        src.write_text(MD, encoding="utf-8")
+        (self.tmp / "broken.json").write_text("not json", encoding="utf-8")
+        (self.tmp / "list.json").write_text("[1]", encoding="utf-8")
+        for value in (str(self.tmp / "missing.json"), str(self.tmp / "broken.json"), str(self.tmp), "[1]"):
+            out = self.tmp / "never.csv"
+            done = self.cli("ledger", "convert", "--from", str(src), "--to", str(out), "--columns", value)
+            self.assertEqual(done.returncode, 2, value)
+            self.assertFalse(out.exists(), value)
+        listed = self.cli("ledger", "convert", "--from", str(src), "--to", str(self.tmp / "l.csv"),
+                          "--columns", str(self.tmp / "list.json"))
+        self.assertEqual(listed.returncode, 2)  # a file holding JSON that is not an object: the converter refuses it
+        self.assertFalse((self.tmp / "l.csv").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

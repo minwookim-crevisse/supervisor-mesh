@@ -11,8 +11,9 @@
     mesh graph export --mesh-dir DIR --out DIR         WO-0098: a project's graph from its records (read-only input)
     mesh graph validate DIR                            WO-0098: check DIR/knowledge/ (DIR = export's --out)
     mesh ledger validate FILE [--previous FILE]        WO-0098: the rule ledger (CSV), summary line first
-    mesh ledger convert --from MD --to CSV --columns JSON [--values JSON] [--defaults JSON]
-                                                       WO-0098: a markdown table ledger to the CSV ledger
+    mesh ledger convert --from MD --to CSV --columns MAP [--values MAP] [--defaults MAP]
+                                                       WO-0098: a markdown table ledger to the CSV ledger. A MAP is
+                                                       JSON text when it starts with `{`, else a file path (WO-0101)
 
 Options are derived from each tool's args dataclass: a boolean is a flag, a string (or enum) is taken as typed, and
 anything structured (lists, objects) is JSON. `--json` supplies the whole argument object; explicit options win.
@@ -82,6 +83,23 @@ def _json_arg(text: str):
         raise argparse.ArgumentTypeError(f"not JSON: {text[:40]!r}") from None
 
 
+def _map_arg(text: str):
+    """A map option of `mesh ledger convert` (WO-0101 Must 5): JSON text when its first non-blank character is `{`
+    (every map is an object), otherwise the path of a file holding that JSON. A path is never parsed as JSON text and
+    JSON text is never opened as a path; a file named with a leading `{` is given as `./{...`."""
+    if text.lstrip().startswith("{"):
+        return _json_arg(text)
+    try:
+        content = Path(text).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise argparse.ArgumentTypeError(f"not JSON text (no leading '{{') and not a readable file: {text[:80]!r} "
+                                         f"({type(exc).__name__})") from None
+    try:
+        return layers.parse_json(content)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"the file {text[:80]!r} does not hold JSON") from None
+
+
 def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="mesh", description="supervisor-mesh CLI (the MCP tools, plus the event hook)")
     sub = ap.add_subparsers(dest="_tool", required=True, metavar="<command>")  # F5: not a field name (`command`)
@@ -129,9 +147,10 @@ def parser() -> argparse.ArgumentParser:
     lc = lg_sub.add_parser("convert", help="a markdown table ledger to the CSV ledger; lists the rows that do not fit")
     lc.add_argument("--from", dest="source", required=True, help="the markdown file (every table row counts)")
     lc.add_argument("--to", dest="target", required=True, help="the CSV ledger to write (never overwritten)")
-    lc.add_argument("--columns", type=_json_arg, required=True, help="JSON: source header -> ledger column")
-    lc.add_argument("--values", type=_json_arg, default=None, help="JSON: ledger column -> {source value: value}")
-    lc.add_argument("--defaults", type=_json_arg, default=None, help="JSON: ledger column -> constant for empty cells")
+    maps = " (JSON text starting with '{', or a file path)"
+    lc.add_argument("--columns", type=_map_arg, required=True, help="source header -> ledger column" + maps)
+    lc.add_argument("--values", type=_map_arg, default=None, help="ledger column -> {source value: value}" + maps)
+    lc.add_argument("--defaults", type=_map_arg, default=None, help="ledger column -> constant for empty cells" + maps)
     return ap
 
 
