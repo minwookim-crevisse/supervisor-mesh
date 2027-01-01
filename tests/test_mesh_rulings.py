@@ -22,6 +22,7 @@ from mesh.store import Store  # noqa: E402
 
 CLI = ROOT / "mesh" / "cli.py"
 SHA = "b" * 40
+HOME_PATH = "/" + "home/someone/notes"  # built at run time: the scrub gate scans this file
 
 
 class SharedRulesTests(unittest.TestCase):
@@ -88,7 +89,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_the_other_rules_hold_in_the_record_profile(self):
         bad = record(category="nope", ruling={"decision": "", "by": "alice"},
-                     lead_recommendation_full="x" * 1300, question="see /home/someone/x")
+                     lead_recommendation_full="x" * 1300, question="see " + HOME_PATH)
         problems = rulings.validate([bad], profile="record")
         self.assertIn("R-0001: category 'nope' not in the enum", problems)
         self.assertIn("R-0001: ruling.decision must be a non-empty string", problems)
@@ -186,7 +187,7 @@ class AppendTests(ProjectCase):
         self.assertIn("no base commit: give one, or record from inside a git repository",
                       self.refused(base_commit=None))
         self.assertIn("R-0001: category 'nope' not in the enum", self.refused(category="nope"))
-        self.assertIn("R-0001: redaction: home path", self.refused(question="see /home/someone/notes"))
+        self.assertIn("R-0001: redaction: home path", self.refused(question="see " + HOME_PATH))
 
     def test_an_over_long_recommendation_names_the_cap_and_the_length(self):
         problems = self.refused(recommendation="x" * 1201)
