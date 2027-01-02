@@ -1,6 +1,6 @@
 # Transitions without a caller (phase 0, unit 0a of mesh on Orca)
 
-> Status: DRAFT 2027-01-01 by the orchestrator. Not reviewed, nothing built.
+> Status: DRAFT 2027-01-01 by the orchestrator; refusal counts corrected 2027-01-02. Code-side review done 2027-01-02 with unit 0b (WO-0107). Of phase 0, only 0b is built.
 > Rests on `docs/designs/mesh-on-orca.md` (sections 4.2, 4.3, 9), DEC-0021, DEC-0024, DEC-0025, and the survey `docs/reports/WO-0094-qa.md` (appendix B lists the 23 behaviours with file and line).
 > Counts from a project that has run on mesh since 2026-11 ("adopt1", read-only, 2027-01-01): 143 work items, 908 history rows, 131 verify runs, 82 refusals.
 
@@ -58,11 +58,28 @@ Totals: dropped 10, record 3, moved 4, replaced 6.
 
 ## What gets weaker, stated plainly
 - A same-user agent can already edit files and call any tool. The identity checks raised the cost of doing so by mistake; they did not stop a determined agent. Removing them removes that friction in both directions.
-- In adopt1, 82 refusals were recorded. By refusal code, 35 were evidence rules (verification failed 18, dependency unsatisfied 13, contract incomplete 4) and 30 were identity rules (not in table 13, unknown caller 8, event unproven 5, caller not PM 4); the other 17 are smaller codes not classified here. The evidence rules stay. Whether the 30 identity refusals stopped a wrong action or only a right action from the wrong pane is not known from the counts; a sample should be read before 0c.
+- In adopt1, 82 refusals were recorded. Read row by row on 2027-01-02 (this corrects the first count, which put 30 under identity): 35 are evidence rules (verification failed 18, dependency unsatisfied 13, contract incomplete 4); 13 are phase rules (`not_in_table`: the caller was the right one, PM or the item's own lead, and the phase was wrong, such as a dispatch on a draft); 18 are identity rules (unknown caller 8, operator event unproven or unbound 6, caller not the pinned PM 4); the other 16 are smaller codes. The evidence rules and the phase rules stay.
+- What the 18 identity refusals stopped, from the history that follows each one:
+  - unknown caller, 8: in 7 the same verb succeeded afterwards from a labelled caller of the right role (5 within 10 minutes, 2 within an hour); 1 (`ack`) never did. For the 4 `new` refusals the match is "some item was created soon after", which is weak.
+  - operator event unproven or unbound, 6: all on `pane_command`, a tool this design drops (behaviour 12).
+  - caller not the pinned PM, 4: all on `mesh_init`, the pin this design drops (behaviours 3 and 4).
+  - So the sample shows no identity refusal that stopped a wrong action: 7 read as the right action from an unlabelled session, 10 protect things that are being removed, 1 is unexplained. The records cannot show intent; this is what followed, not why.
 - After this change the protection against an agent accepting its own unverified work is: the check is run by mesh, the result is recorded, and `main` needs the operator.
 
+## Code-side review (WO-0107, 2027-01-02)
+The backend lead compared the 34 rows with the code at 759d090: 30 match. Report: `docs/reports/WO-0107-backend.md` section 6. What 0c has to build or settle, because the code does not do it today:
+| point | the code today | consequence for 0c |
+|---|---|---|
+| order hash (`dispatch`, 10) | mesh sends a pointer message and hashes that message, not the order file (`mesh/dispatch.py`, `mesh/state.py`) | 0c hashes the order file's contents; an edited order is then visible |
+| `start` needs a recorded order | no guard reads it: a lead can start an item that was never dispatched | a new guard, and the first evidence rule 0c adds |
+| caller's name is never a key (rule 3, 23) | the attempt's lead uid is a key in two places: the PM's `fail` liveness guard and the `parent_run_due` trigger | both need another key before the name becomes a plain record |
+| unanswered order (11) | it exists as `dispatch_unanswered`, needs a live lead, default 15 minutes; 20 is the liveness watch's default | reuse it without the presence lookup; one limit, not two |
+| `override` | there is no separate operator caller: a PM caller plus the popup stands for the operator | nothing to migrate when it is removed |
+| `submit` | the descent check is skipped when the attempt has no base commit | 0c records a base on every `start`, so the check always runs |
+| digest; release request listing unverified items | absent | not 0c; the digest is its own unit |
+
 ## Open
-1. Read a sample of the 30 identity refusals in adopt1: wrong action, or right action from the wrong place.
-2. The time limit for an unacknowledged order (11). Starting guess 20 minutes, the value the operator chose for the stall watch.
+1. Closed 2027-01-02: all 18 identity refusals in adopt1 were read, see above. Unit 0c may proceed on this point.
+2. The time limit for an unacknowledged order (11). The code has 15 minutes for this case and 20 for the liveness watch (the operator's choice). Proposed: 20 for both.
 3. Slack in 20.
 4. `fail` classes: keep the four, or collapse once no caller is limited to one.
