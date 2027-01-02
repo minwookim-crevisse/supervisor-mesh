@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from _helpers import ROOT, slow
+from _mesh_fakes import projmux_host
 from test_mesh_d121 import DIR_VAR, GENEROUS_S, D121Case, Gate, Operator
 from test_mesh_security_wo0023 import Case
 
@@ -146,8 +147,9 @@ class PrivilegedCaseFoldWireTests(Case):
         from mesh.model import Caller
 
         ev = self.store.record_operator_event(f"type {command} into backend", "t", "pm-uid")
+        env = self.env("pane-pm")
         ctx = self.tools.Context.for_project(
-            self.root, self.env("pane-pm"), clock=lambda: "t", caller=lambda: Caller.pm("pm-uid")
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
         )
         return self.tools.call(ctx, "pane_command", {"role": "backend", "command": command, "event_id": ev.id})
 
@@ -251,8 +253,10 @@ class ConfirmDirReaperTests(unittest.TestCase):
         root = self.base / "proj"
         root.mkdir()
         Store(root / ".mesh").create()
-        ctx = tools.Context.for_project(root, {"PATH": "/usr/bin:/bin", "HOME": str(self.base)}, clock=lambda: "t",
-                                        caller=lambda: Caller.lead("backend", "be-uid"))  # fmt: skip
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.base)}
+        ctx = tools.Context.for_project(
+            root, env, clock=lambda: "t", caller=lambda: Caller.lead("backend", "be-uid"), host=projmux_host(env)
+        )
         tools.recover(ctx)
         self.assertFalse(dead.exists())
 

@@ -1,9 +1,10 @@
 """The production facts provider: outside-world observations for the rows that need them, gathered UNLOCKED.
 
 `chain(*providers)` merges providers field by field (the first non-None wins); each provider answers only the facts it
-can observe. `projmux_facts` answers LEAD_AGENT and LEAD_LIVE; `git_facts` answers HEAD, COMMIT_EXISTS, MERGED_COMMIT
-and the facts that run commands in a disposable worktree (REPRO, PRECHECK, VERIFICATION: mesh/verify.py).
-A provider never supplies OPERATOR_EVENT: the engine reads that one from the store. An observation that fails (projmux
+can observe. The host answers LEAD_AGENT and LEAD_LIVE (`host.Host.lead_facts`; for projmux
+`host_projmux.projmux_facts`); `git_facts` answers HEAD, COMMIT_EXISTS, MERGED_COMMIT and the facts that run commands
+in a disposable worktree (REPRO, PRECHECK, VERIFICATION: mesh/verify.py).
+A provider never supplies OPERATOR_EVENT: the engine reads that one from the store. An observation that fails (the host
 down, unusable output) leaves the fact None, so its guard refuses with `fact_unavailable`: fail closed, never a guess.
 """
 
@@ -19,14 +20,12 @@ from .model import (
     BUGFIX,
     NO_FACTS,
     PREPARE_KIND,
-    CallerKind,
     Command,
     Config,
     Doc,
     Fact,
     Facts,
     InvalidArgs,
-    LeadAgent,
     PrecheckOutcome,
     ReproOutcome,
     Request,
@@ -34,7 +33,6 @@ from .model import (
     Verb,
     VerificationResult,
 )
-from .projmux import Projmux, ProjmuxUnavailable
 
 
 def chain(*providers: FactsProvider) -> FactsProvider:
@@ -46,34 +44,6 @@ def chain(*providers: FactsProvider) -> FactsProvider:
         return out
 
     return provide
-
-
-def projmux_facts(pmx: Projmux, root: str | os.PathLike) -> FactsProvider:
-    def provide(needs: frozenset[Fact], doc: Doc, req: Request, cfg: Config) -> Facts:
-        wanted = needs & {Fact.LEAD_AGENT, Fact.LEAD_LIVE}
-        item = doc.items.get(req.item_id or "")
-        if not wanted or item is None:
-            return NO_FACTS
-        try:
-            members = pmx.live_members(root, role=item.contract.role)
-        except ProjmuxUnavailable:
-            return NO_FACTS
-        out = NO_FACTS
-        if Fact.LEAD_AGENT in wanted:
-            out = replace(out, lead_agent=LeadAgent(members[0].uid) if len(members) == 1 else None)
-        if Fact.LEAD_LIVE in wanted:
-            out = replace(out, lead_live=_lead_uid(item, req) in {m.uid for m in members})
-        return out
-
-    return provide
-
-
-def _lead_uid(item, req: Request) -> str | None:
-    """Whose liveness the row asks about: a lead asks about itself (start); the PM about the attempt's lead."""
-    if req.caller.kind is CallerKind.LEAD:
-        return req.caller.agent_uid
-    attempt = item.current_attempt
-    return attempt.lead_uid if attempt else None
 
 
 def git_facts(root: str | os.PathLike, env: Mapping[str, str], read_config: Callable[[], Config]) -> FactsProvider:

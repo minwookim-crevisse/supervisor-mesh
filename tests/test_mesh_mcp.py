@@ -332,8 +332,10 @@ class IdentityTests(McpCase):
 
 class CallerFromEnvTests(unittest.TestCase):
     def test_no_environment_variable_makes_a_caller(self):
+        from mesh.host_projmux import caller_from_env  # lazy: this file loads without the pane layer
+
         for env in ({}, {"MESH_TEST_CALLER": "pm", "MESH_TEST_MODE": "1"}, {"PMX_INTERNAL_ACTIVATION_PANE_UID": "p"}):
-            self.assertEqual(tools.caller_from_env(env)(), Caller.unknown(), env)  # no project root: unknown
+            self.assertEqual(caller_from_env(env)(), Caller.unknown(), env)  # no project root: unknown
 
 
 class StdoutDisciplineTests(McpCase):

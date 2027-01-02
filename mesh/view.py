@@ -12,15 +12,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import Mapping
 
-from . import hints, metrics, pin, status
+from . import hints, metrics, status
+from .host import instant
 from .init import OnboardingFacts
 from .model import ActionKind, Caller, Doc, OperatorEvent, Phase
-from .projmux import _TRANSIENT, Agent, instant
-
-READINESS = _TRANSIENT[0]  # D128 (Q5): the projmux readiness-timeout refusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,7 +40,8 @@ class Snapshot:
     caller: Caller
     doc: Doc | None  # None: not initialized
     live: Mapping[str, tuple[str, ...]] | None  # live non-pm role -> its agent uids; None: projmux unavailable
-    agents: tuple[Agent, ...] | None  # the ONE agents answer (D137 `pm.running`); None: projmux unavailable
+    pm: tuple[str | None, bool | None]  # D137 (uid, running): the pin and its phase in the one agents answer
+    pm_offline: str | None  # A9 (Q7): the pinned uid when the agents answer lists it and it is not Running
     companions: Mapping[str, bool]
     launcher: str  # ok | missing | stale | not_executable
     events: tuple[OperatorEvent, ...]  # the genuine operator events (empty when not initialized)
@@ -55,6 +55,8 @@ class Snapshot:
     worktrees: Worktrees | None = None  # WO-0063: None when git could not answer (not a repo, a failing git)
     liveness: tuple[dict, ...] = ()  # D143 W3: the liveness rows of one read-only pass (`liveness.rows`)
     liveness_units: bool | None = None  # D143 W8: this project's timer unit file exists (a stat); None: not known
+    windows: Mapping[str, str] = field(default_factory=dict)  # agent uid -> its window uid (D128 resume hint `-w`)
+    readiness: re.Pattern | None = None  # D128 (Q5): the host's readiness-timeout refusal; None: no resume hint
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,12 +129,12 @@ def project_view(snap: Snapshot) -> View:
         launcher=snap.launcher,
         last_event={"id": snap.events[-1].id, "seq": snap.events[-1].seq} if doc and snap.events else None,
         overlaps=tuple(status.overlaps(doc)) if doc else (),
-        stalls=tuple(with_registration_hint(doc, snap.agents, st) for st in snap.stalls),
+        stalls=tuple(with_registration_hint(snap, st) for st in snap.stalls),
         projmux_available=live is not None,
         metrics=metrics.counters(doc, snap.events) if snap.metrics and doc else None,
         metrics_asked=snap.metrics,
         roles=snap.roles,
-        pm=pin.facts(doc, snap.agents),
+        pm=snap.pm,
         pm_session=pm_session(doc, snap.pm_live_hash, snap.events, snap.handoff_mtime),
         onboarding=onboarding(snap),
         next=next_steps(snap),
@@ -204,7 +206,7 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
     worktree entries (`worktree_steps`), then the D143 W8 operator-only timer install while a lead holds a running or
     verifying item and no unit file exists."""
     out = []
-    uid = pin.offline_uid(snap.doc, snap.agents)
+    uid = snap.pm_offline
     if uid is not None:  # A9 (Q7): listed, not Running
         caller = snap.caller
         own = caller.agent_uid if caller.kind.value == "pm" and caller.agent_uid != uid else None
@@ -213,7 +215,7 @@ def next_steps(snap: Snapshot) -> tuple[dict, ...]:
     if h is not None:
         out.append(entry(h, detail))
     for st in snap.stalls:
-        resume = registration_resume(snap.doc, snap.agents, st["item_id"])
+        resume = registration_resume(snap, st["item_id"])
         if resume is not None:
             out.append(entry(hints.LEAD_REGISTRATION, **resume))
             continue
@@ -249,22 +251,23 @@ def worktree_steps(doc: Doc | None, wt: Worktrees | None) -> list[dict]:
     return out
 
 
-def registration_resume(doc: Doc | None, agents: tuple[Agent, ...] | None, item_id: str) -> dict | None:
-    """D128 (Q5): the item's latest dispatch attempt was refused with the projmux readiness reason (a fullmatch of
-    `projmux._TRANSIENT[0]`, the readiness timeout; any other refusal, transient or not, gives None). The resume
-    command names the target agent and, when the one agents answer has it, its window."""
+def registration_resume(snap: Snapshot, item_id: str) -> dict | None:
+    """D128 (Q5): the item's latest dispatch attempt was refused with the host's readiness reason (a fullmatch of
+    `snap.readiness`: for projmux `projmux._TRANSIENT[0]`, the readiness timeout; any other refusal, transient or
+    not, gives None). The resume command names the target agent and, when the one agents answer has it, its window."""
+    doc = snap.doc
     item = doc.items.get(item_id) if doc else None
     sends = [a for a in item.pending_actions if a.kind is ActionKind.DISPATCH_SEND] if item else []
     attempts = attempt_log(sends[-1]) if sends else []
-    if not attempts or not READINESS.fullmatch(attempts[-1]):
+    if not attempts or snap.readiness is None or not snap.readiness.fullmatch(attempts[-1]):
         return None
     agent = sends[-1].payload.get("target_uid", "")
-    window = next((a.window_uid for a in agents or () if a.uid == agent and a.window_uid), None)
+    window = snap.windows.get(agent)
     return {"agent": agent, "window": f" -w uid:{window}" if window else ""}
 
 
-def with_registration_hint(doc: Doc | None, agents: tuple[Agent, ...] | None, stall: dict) -> dict:
-    resume = registration_resume(doc, agents, stall["item_id"])
+def with_registration_hint(snap: Snapshot, stall: dict) -> dict:
+    resume = registration_resume(snap, stall["item_id"])
     return stall if resume is None else {**stall, "hint": hints.LEAD_REGISTRATION.render(**resume)}
 
 

@@ -12,6 +12,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 from _helpers import ROOT
+from _mesh_fakes import projmux_host
 from test_mesh_security_wo0023 import Case, assistant, tool_result
 
 sys.path.insert(0, str(ROOT))
@@ -73,8 +74,9 @@ class D123Case(Case):
         self.path = self.transcript("s-pm", assistant("hello", "a-0"))  # the file projmux names, not the prompt yet
 
     def ctx(self):
+        env = self.env("pane-pm")
         return tools.Context.for_project(
-            self.root, self.env("pane-pm"), clock=lambda: "t", caller=lambda: Caller.pm("pm-uid")
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
         )
 
     def say(self, text, uuid=None, at=None):
@@ -251,9 +253,9 @@ class HookTests(D123Case):
     def test_the_hook_no_longer_reads_the_transcript_or_retries(self):
         import inspect
 
-        from mesh import cli
+        from mesh import host_projmux  # the hook body (moved from cli.record_event, WO-0107 c9)
 
-        src = inspect.getsource(cli.record_event)
+        src = inspect.getsource(host_projmux.record_event)
         self.assertNotIn("prompt_proof", src)
         self.assertFalse(hasattr(layers, "prompt_proof"))
 

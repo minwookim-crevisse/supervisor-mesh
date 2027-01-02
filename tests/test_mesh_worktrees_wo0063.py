@@ -26,6 +26,7 @@ from pathlib import Path
 from unittest import mock
 
 from _helpers import ROOT, invariant_block
+from _mesh_fakes import projmux_host
 from test_mesh_state import contract, item_in
 from test_mesh_view import Project
 from test_mesh_wire import skill_header
@@ -113,7 +114,9 @@ class D1InitTests(Case):
 
         env = Fakes(self.tmp / "fakes").env({"PATH": "/usr/bin:/bin", "HOME": str(self.home)})
         who = parse_caller("pm:pm-uid")
-        ctx = tools.Context.for_project(self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who)
+        ctx = tools.Context.for_project(
+            self.root, env, clock=lambda: "2026-11-18T00:00:00Z", caller=lambda: who, host=projmux_host(env)
+        )
         out = tools.call(ctx, "mesh_init", args)
         self.assertTrue(out.ok, out.data)
         return out.data

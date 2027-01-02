@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 RULE = "─" * 60
+PANE_VAR = "PMX_INTERNAL_ACTIVATION_PANE_UID"  # identity.PANE_VAR as a literal (no pane-layer import needed)
 
 FAKE = r"""#!__PYTHON__
 import json, os, sys
@@ -210,6 +211,14 @@ def parse_caller(spec: str | None):
         if re.fullmatch(ROLE_PATTERN, role):
             return Caller.lead(role, uid or None)
     return Caller.unknown()
+
+
+def projmux_host(env):
+    """The projmux host (`mesh/host_projmux.py`) the front doors build, for an in-process `Context.for_project(...,
+    host=projmux_host(env))`. Imported lazily, so a file that never builds one loads without the pane layer."""
+    from mesh.host_projmux import ProjmuxHost
+
+    return ProjmuxHost(env)
 
 
 class Fakes:

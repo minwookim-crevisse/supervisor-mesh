@@ -25,24 +25,16 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime
-from enum import StrEnum
-from pathlib import Path
 from typing import Mapping
 
 from . import layers, runner
-from .model import MeshError
+from .host import CwdRule, HostUnavailable, cwd_matches, instant  # survey C3: defined in host, re-exported here
 
 TIMEOUT_S = 15.0
 
 
-class ProjmuxUnavailable(MeshError):  # noqa: N818
+class ProjmuxUnavailable(HostUnavailable):  # noqa: N818
     code = "projmux_unavailable"
-
-
-class CwdRule(StrEnum):
-    EXACT = "exact"
-    UNDER = "under"
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,19 +127,6 @@ def projmux_socket(env: Mapping[str, str]) -> str:
     tmux-<uid>/projmux)."""
     base = (env.get("TMUX_TMPDIR") or "/tmp").rstrip("/") or "/"
     return f"{base}/tmux-{os.getuid()}/projmux"
-
-
-def _real(path: str | os.PathLike) -> str:
-    return os.path.realpath(path)
-
-
-def cwd_matches(cwd: str, root: str | os.PathLike, rule: CwdRule) -> bool:
-    if not cwd:
-        return False
-    here, top = _real(cwd), _real(root)
-    if rule is CwdRule.EXACT:
-        return here == top
-    return here == top or Path(top) in Path(here).parents
 
 
 class Projmux:
@@ -288,20 +267,6 @@ class Projmux:
         r = self._run(*send_argv(target_uid, source_uid, text, message_ref))
         reason = None if r.ok else receipt_reason(r.out, message_ref)
         return Sent(r.ok, r.code, reason, send_error(r, message_ref))
-
-
-def instant(stamp: str | None) -> float | None:
-    """An RFC 3339 time (projmux writes nanoseconds and `Z`) as epoch seconds; None when it does not parse."""
-    if not stamp:
-        return None
-    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)", stamp)
-    if not m:
-        return None
-    zone = "+00:00" if m.group(3) == "Z" else m.group(3)
-    try:
-        return datetime.fromisoformat(m.group(1) + zone).timestamp() + float("0." + (m.group(2) or "0"))
-    except ValueError:
-        return None
 
 
 def _instant(stamp: str) -> float:

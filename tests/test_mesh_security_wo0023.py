@@ -22,10 +22,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/: importable as tests.<module> from the repo root too
 from _helpers import ROOT, slow  # noqa: E402
-from _mesh_fakes import Fakes  # noqa: E402
+from _mesh_fakes import PANE_VAR, Fakes, projmux_host  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
-from mesh import identity, metrics  # noqa: E402
+from mesh import metrics  # noqa: E402
 from mesh.model import to_json  # noqa: E402
 from mesh.store import Store, event_sha256  # noqa: E402
 
@@ -63,7 +63,7 @@ class Case(unittest.TestCase):
             "CLAUDE_PROJECT_DIR": str(self.root),
         }
         if pane:
-            base[identity.PANE_VAR] = pane
+            base[PANE_VAR] = pane
         return self.fakes.env(base, **extra)
 
     def cli(self, pane, *argv, stdin=""):
@@ -367,8 +367,9 @@ class D110OperatorEventProofTests(Case):
         from mesh.model import Caller
 
         event_id = event_id or self.store.operator_events()[-1].id
-        ctx = tools.Context.for_project(self.root, self.env("pane-pm"), clock=lambda: "t",
-                                        caller=lambda: Caller.pm("pm-uid"))  # fmt: skip
+        env = self.env("pane-pm")
+        ctx = tools.Context.for_project(self.root, env, clock=lambda: "t",
+                                        caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env))  # fmt: skip
         event = layers.resolve_event(ctx.store, event_id, tools.event_prover(ctx))
         out = layers.bind_event(ctx.store.read().doc, event, fresh=False)
         return out.code.value if isinstance(out, layers.Unbound) else None
@@ -623,7 +624,9 @@ class D113ConfirmationTests(Case):
         from mesh.model import Caller
 
         env = self.env("pane-pm")
-        return self.tools.Context.for_project(self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"))
+        return self.tools.Context.for_project(
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
+        )
 
     def event(self, text):
         return self.store.record_operator_event(text, "t", "pm-uid")
@@ -705,8 +708,9 @@ class D113ConfirmationTests(Case):
     def test_an_override_needs_the_code(self):
         from mesh.model import Caller
 
+        env = self.env(None)
         lead = self.tools.Context.for_project(
-            self.root, self.env(None), clock=lambda: "t", caller=lambda: Caller.pm("pm-uid")
+            self.root, env, clock=lambda: "t", caller=lambda: Caller.pm("pm-uid"), host=projmux_host(env)
         )
         self.assertTrue(self.tools.call(lead, "work_new", NEW).ok)
         for popup, ok in (("wrong", False), ("right", True)):
@@ -866,50 +870,6 @@ class D115FailIfOutputLiteralTests(unittest.TestCase):
 
         for text in defaults.TS_FAIL_IF_OUTPUT:
             self.assertEqual(layers.output_failure([text], f"x {text} y", "", "/wt"), f"x {text} y")
-
-
-# ================================================================ D116 (F10, C5): tmux targets and the clear-line key
-from _mesh_fakes import PERMISSION_SCREEN, TRUST_SCREEN, ready_screen  # noqa: E402
-from test_mesh_pane import PaneCase  # noqa: E402
-
-
-class D116TmuxTargetTests(PaneCase):
-    def test_c3_a_runtime_id_not_of_the_form_percent_digits_is_target_invalid(self):
-        # adopted from guardtests/test_guard_pane.py::test_c3_runtime_id_not_of_the_form_percent_digits (red on F10)
-        for n, runtime in enumerate(("sess:1", "-t", "%1;x", "=s:0.0", "%", "%1 ", "%-1")):
-            with self.subTest(runtime=runtime):
-                st = self.fakes.load()
-                st["agents"] = [a for a in st["agents"] if a["metadata"]["labels"].get("role") == "pm"]
-                self.fakes.save()
-                self.fakes.agent(f"x{n}-uid", "backend", self.root, pane=f"pane-x{n}", tmux_id=runtime)
-                before = len(self.fakes.calls("tmux"))
-                out = self.pc("/compact", self.event("run /compact"))
-                self.refused(out, "target_invalid")
-                self.assertEqual(self.fakes.calls("tmux")[before:], [])  # tmux never saw the bad target
-
-    def clears(self):
-        return [a for a in self.fakes.calls("tmux") if "send-keys" in a and a[-1] == "C-u"]
-
-    def test_c5_a_trust_prompt_after_typing_gets_no_enter_and_no_clear_line_key(self):
-        # adopted from guardtests/test_guard_pane.py::test_c5_trust_prompt_after_typing_enter_is_never_sent (+ D116)
-        (self.root / ".mesh" / "config.toml").write_text("[pane_command]\nrender_wait_s = 0.2\n")  # D125: short poll
-        for screen in (TRUST_SCREEN, PERMISSION_SCREEN):
-            with self.subTest(screen=screen[:20]):
-                self.screen(
-                    screen=ready_screen(), box="", next_screens=[ready_screen(), ready_screen(), screen, screen]
-                )
-                out = self.pc("/compact", self.event("run /compact"))
-                self.assertEqual(out.data["error"]["code"], "pane_aborted", out.data)
-                self.assertEqual([a for a in self.fakes.calls("tmux") if a[-1] == "Enter"], [])
-                self.assertEqual(self.clears(), [])  # C-u into a dialog could act on it
-
-    def test_c5_the_clear_line_key_is_sent_when_the_prompt_line_is_visible(self):
-        (self.root / ".mesh" / "config.toml").write_text("[pane_command]\nrender_wait_s = 0.2\n")  # D125: short poll
-        self.screen(swallow=True)  # the text never reaches the box: the prompt stays visible and empty-looking
-        self.screen(next_screens=[ready_screen(), ready_screen(), ready_screen("noise"), ready_screen("noise")])
-        out = self.pc("/compact", self.event("run /compact"))
-        self.assertEqual(out.data["error"]["code"], "pane_aborted", out.data)
-        self.assertEqual(len(self.clears()), 1)
 
 
 if __name__ == "__main__":

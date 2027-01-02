@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 from _helpers import ROOT
+from _mesh_fakes import projmux_host
 from test_mesh_security_wo0023 import Case as SecurityCase
 from test_mesh_security_wo0023 import assistant
 from test_mesh_state import contract, item_in
@@ -731,7 +732,8 @@ class PartBSentenceTests(Case):
         from mesh import hints
 
         p = self.project(initialized=False)
-        ctx = tools.Context.for_project(p.root, p.env(), clock=lambda: "2026-11-18T01:00:00Z")
+        env = p.env()
+        ctx = tools.Context.for_project(p.root, env, clock=lambda: "2026-11-18T01:00:00Z", host=projmux_host(env))
         plan = tools.call(ctx, "mesh_init", {"stack": "none"}).data["plan_id"]
         out = tools.call(ctx, "mesh_init", {"stack": "none", "apply": True, "plan_id": plan})
         self.assertTrue(out.ok, out.data)

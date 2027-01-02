@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from _helpers import ROOT
-from _mesh_fakes import ready_screen
+from _mesh_fakes import projmux_host, ready_screen
 from _pane_fixtures import (
     CARRIED_STYLE_STYLED,
     FAINT_BOLD_STYLED,
@@ -175,7 +175,8 @@ class CallerRuleTests(PaneCase, RuleAssertions):
         return self.fakes.env(base, **({"PMX_INTERNAL_ACTIVATION_PANE_UID": pane} if pane else {}))
 
     def pane_ctx(self, pane):  # the production resolver (identity.PaneCaller), never an injected caller
-        return tools.Context.for_project(self.root, self.env(pane), clock=lambda: "2026-11-18T00:00:00Z")
+        env = self.env(pane)
+        return tools.Context.for_project(self.root, env, clock=lambda: "2026-11-18T00:00:00Z", host=projmux_host(env))
 
     def resolve(self, pane):
         return identity.resolve(self.env(pane), self.root, projmux.Projmux(self.env(pane)))

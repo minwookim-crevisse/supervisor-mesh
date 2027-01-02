@@ -16,13 +16,12 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
-from _mesh_fakes import Fakes
+from _mesh_fakes import PANE_VAR, Fakes, projmux_host
 from test_mesh_state import contract, doc_of, item_in
 
 sys.path.insert(0, str(ROOT))
-from mesh import identity, init, tools  # noqa: E402
+from mesh import init, tools  # noqa: E402
 from mesh.model import ActionKind, Actor, HistoryEntry, PendingAction, Phase, Scope, Verb  # noqa: E402
-from mesh.projmux import Projmux  # noqa: E402
 from mesh.store import Store  # noqa: E402
 
 NOW = "2026-11-18T01:00:00Z"
@@ -62,12 +61,13 @@ class Project:
     def env(self, pane: str | None = "pane-pm-uid") -> dict:
         base = {"PATH": "/usr/bin:/bin", "HOME": str(self.home)}
         if pane is not None:
-            base[identity.PANE_VAR] = pane
+            base[PANE_VAR] = pane
         return self.fakes.env(base)
 
     def ctx(self, pane: str | None = "pane-pm-uid"):
         """The production context: no injected caller, so the caller is the calling pane (`identity.PaneCaller`)."""
-        return tools.Context.for_project(self.root, self.env(pane), clock=lambda: NOW)
+        env = self.env(pane)
+        return tools.Context.for_project(self.root, env, clock=lambda: NOW, host=projmux_host(env))
 
     def status(self, pane: str | None = "pane-pm-uid", **args) -> str:
         out = tools.call(self.ctx(pane), "mesh_status", args)
@@ -77,6 +77,9 @@ class Project:
         return len(self.fakes.calls("projmux", "get", "agents"))
 
     def resolved(self, pane: str | None) -> str:
+        from mesh import identity
+        from mesh.projmux import Projmux
+
         r = identity.resolve(self.env(pane), self.root, Projmux(self.env(pane)))
         return json.dumps(
             {
@@ -898,7 +901,8 @@ class OneFetchTests(Case):
     def test_resolve_from_the_fetched_agents_answers_as_its_own_fetch_would(self):
         """`identity.resolve(..., agents)`: the captured reason and rule of every caller state, from an answer fetched
         before; a failed fetch (`ProjmuxUnavailable`) resolves as projmux_unavailable once the pane is found."""
-        from mesh.projmux import ProjmuxUnavailable
+        from mesh import identity
+        from mesh.projmux import Projmux, ProjmuxUnavailable
 
         for name in CALLER_STATES:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:

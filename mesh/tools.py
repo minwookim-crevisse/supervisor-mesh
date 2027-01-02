@@ -10,7 +10,7 @@ All eleven are real: `mesh_status`, `mesh_metrics` (the D90 counters, `mesh/metr
 
 Access ('any', 'pm', 'per table') is documentation. ENFORCEMENT is the table for every verb (who may do what from which
 phase: one source) and `read_only` for the tools that never write. An UNKNOWN caller reads; every verb is refused and
-recorded (D82). Identity comes from the calling projmux pane (`identity`) only.
+recorded (D82). Identity comes from the host's resolver only (for the projmux host: the calling pane).
 """
 
 from __future__ import annotations
@@ -28,14 +28,9 @@ from . import (
     facts,
     git,
     hints,
-    identity,
     init,
     layers,
-    liveness,
     metrics,
-    pane,
-    pin,
-    projmux,
     state,
     status,
     tracker,
@@ -43,6 +38,7 @@ from . import (
     view,
 )
 from .engine import Engine
+from .host import NO_ADAPTER, NULL_HOST, Host
 from .model import (
     ITEM_ID_PATTERN,
     ROLE_PATTERN,
@@ -52,7 +48,6 @@ from .model import (
     DispatchSend,
     InvalidArgs,
     Item,
-    LivenessConfig,
     MeshError,
     NewArgs,
     NotInitialized,
@@ -66,9 +61,7 @@ from .model import (
     item_json,
     json_schema,
 )
-from .projmux import Agent, Projmux, ProjmuxUnavailable
 from .store import Store
-from .tmux import Tmux, TmuxFailed, valid_pane_id
 
 ToolRefused = layers.RefusedError  # one refusal type for every tool (D95)
 ToolResult = layers.ToolResult
@@ -89,19 +82,6 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# ---------------------------------------------------------------- the caller (D82)
-def caller_from_env(
-    env: Mapping[str, str], root: str | Path | None = None, pmx: Projmux | None = None
-) -> Callable[[], Caller]:
-    """Who is calling, resolved by the returned callable from the calling projmux pane (`identity`, D82). There is NO
-    environment override: no variable makes a caller PM or a lead. Without a project root every caller is UNKNOWN.
-    Tests inject `Context.caller` in process, or put a fake projmux on PATH for a child process."""
-    if root is None:
-        return Caller.unknown
-    resolver = pmx or Projmux(env)
-    return identity.PaneCaller(env, root, resolver)
-
-
 @dataclass
 class Context:
     """What a tool may touch: the store, the engine, the caller (the calling pane, or injected in process), the clock
@@ -114,15 +94,14 @@ class Context:
     clock: Callable[[], str] = utc_now
     root: Path | None = None
     env: Mapping[str, str] = field(default_factory=dict)
-    pmx: Projmux | None = None
-    tmux: Tmux | None = None
-    # the production caller (the calling pane), kept across `layers.once_per_request` so `mesh_status` can resolve it
-    # from the agents answer it already fetched (D135); None for an injected caller
-    pane_caller: identity.PaneCaller | None = None
+    host: Host = NULL_HOST  # chosen by the entry point; the core never imports one (WO-0107)
+    # the caller as built, kept across `layers.once_per_request` so the host's `observe` can resolve the production
+    # caller from the agents answer it already fetched (D135)
+    origin_caller: object | None = None
 
     def __post_init__(self) -> None:
-        if self.pane_caller is None and isinstance(self.caller, identity.PaneCaller):
-            self.pane_caller = self.caller
+        if self.origin_caller is None:
+            self.origin_caller = self.caller
 
     @classmethod
     def for_project(
@@ -131,15 +110,18 @@ class Context:
         env: Mapping[str, str],
         clock: Callable[[], str] = utc_now,
         caller: Callable[[], Caller] | None = None,
+        host: Host = NULL_HOST,
     ) -> "Context":
-        """`caller` is the in-process injection point (tests); a front door leaves it None: the calling pane."""
+        """`caller` is the in-process injection point (tests); a front door leaves it None: the host's resolver (the
+        calling pane, for the projmux host). `host` is chosen by the entry point (WO-0107)."""
         root = Path(root)
         store = Store(root / ".mesh")
-        pmx = Projmux(env)
-        provider = facts.chain(facts.projmux_facts(pmx, root), facts.git_facts(root, env, store.read_config))
-        engine = Engine(store, facts=provider, prover=layers.transcript_prover(root, env, pmx.claude_session))
-        who = caller or caller_from_env(env, root, pmx)
-        return cls(store, engine, who, clock, root, dict(env), pmx, Tmux(env))
+        provider = facts.chain(host.lead_facts(root), facts.git_facts(root, env, store.read_config))
+        live_session = host.live_session
+        prover = layers.transcript_prover(root, env, live_session) if live_session is not None else None
+        engine = Engine(store, facts=provider, prover=prover)
+        who = caller or host.resolver(root)
+        return cls(store, engine, who, clock, root, dict(env), host)
 
 
 # ---------------------------------------------------------------- args of the tools that are not verbs
@@ -394,68 +376,51 @@ class OutsideRoot(MeshError):  # noqa: N818
 
 
 def _pin_check(ctx: Context, caller: Caller):
-    """D109 / D114 at mesh_init apply (`pin.check_handover`): None, or the pending re-pin to apply. This supplies the
-    effects: the refusal, the operator binding of the re-pin event, projmux's agents answer and the D113 code."""
+    """D109 / D114 at mesh_init apply (the host's `check_handover`; for projmux `pin.check_handover`): None, or the
+    pending re-pin to apply. This supplies the effects: the refusal, the operator binding of the re-pin event (with the
+    host's tokens and text) and the D113 code."""
 
     def refuse(code: RefusalCode, detail: str, rule: str | None = None):
         _refuse(ctx, "mesh_init", code, detail, caller, rule)
 
-    def prove(rp) -> None:
+    def prove(rp, tokens: tuple[str, ...], unbound: str) -> None:
         event = layers.resolve_event(ctx.store, rp.event_id, event_prover(ctx))  # D123: may prove the candidate
-        bound = layers.bind_event(
-            ctx.store.read().doc, event, fresh=False, tokens=(pin.RE_PIN,), unbound=pin.RE_PIN_UNBOUND_WHY
-        )
+        bound = layers.bind_event(ctx.store.read().doc, event, fresh=False, tokens=tokens, unbound=unbound)
         if isinstance(bound, layers.Unbound):
             refuse(bound.code, bound.detail)
 
-    return pin.check_handover(
+    return ctx.host.check_handover(
         ctx.store,
         caller.agent_uid,
         refuse=refuse,
         prove=prove,
-        agents=lambda: _adapters(ctx)[1].agents(),
         confirm=lambda: _confirm(ctx, caller, "mesh_init"),
     )
 
 
 def _pin(ctx: Context, caller: Caller, repin) -> None:
-    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin (`pin.apply`)."""
+    """mesh_init apply pins the PM (D109): the first apply, a pre-D109 state.json, or a checked re-pin (the host's
+    `apply_pin`; for projmux `pin.apply`)."""
     if caller.kind is not CallerKind.PM or not caller.agent_uid or not ctx.store.initialized():
         return
     with ctx.store.locked() as txn:
-        doc = pin.apply(ctx.store, txn.doc, caller.agent_uid, repin)
+        doc = ctx.host.apply_pin(ctx.store, txn.doc, caller.agent_uid, repin)
         if doc is not None:
             txn.commit(doc)
 
 
 def event_prover(ctx: Context) -> layers.Prover | None:
-    """D123: the cite-time transcript proof for this project (None without a root: a candidate stays unproven)."""
-    if ctx.root is None:
+    """D123: the cite-time transcript proof for this project, over the host's live session (None without a root or
+    without a live session, as under the null host: a candidate stays unproven)."""
+    live_session = ctx.host.live_session
+    if ctx.root is None or live_session is None:
         return None
-    return layers.transcript_prover(ctx.root, ctx.env, (ctx.pmx or Projmux(ctx.env)).claude_session)
-
-
-def _pm_popup(ctx: Context) -> Callable[[list[str], Mapping[str, str], float], bool]:
-    """The D113 popup on the PM pane's tmux client (the caller's own pane, as projmux reports it)."""
-
-    def popup(argv: list[str], env: Mapping[str, str], timeout_s: float) -> bool:
-        pane_uid = ctx.env.get(identity.PANE_VAR)
-        if not pane_uid or ctx.pmx is None:
-            return False
-        try:
-            tmux_id = next((p.tmux_id for p in ctx.pmx.panes() if p.uid == pane_uid), None)
-            if not valid_pane_id(tmux_id):  # D116
-                return False
-            return (ctx.tmux or Tmux(ctx.env)).popup(tmux_id, argv, env, timeout_s)
-        except (ProjmuxUnavailable, TmuxFailed):
-            return False
-
-    return popup
+    return layers.transcript_prover(ctx.root, ctx.env, live_session)
 
 
 def _confirm(ctx: Context, caller: Caller, subject: str, item_id: str | None = None) -> None:
-    """D113: refused unless the operator types the one-time popup code."""
-    why = layers.confirm(_pm_popup(ctx), config_or_defaults(ctx).confirm_timeout_s)
+    """D113: refused unless the operator types the one-time popup code (shown by the host's popup)."""
+    why = layers.confirm(ctx.host.popup(), config_or_defaults(ctx).confirm_timeout_s)
     if why is not None:
         layers.refuse(
             ctx.store,
@@ -494,71 +459,41 @@ def mesh_status(ctx: Context, args: StatusArgs) -> dict:
 
 
 def _status_snapshot(ctx: Context, want_metrics: bool) -> view.Snapshot:
-    """All of `mesh_status`'s I/O (D135). projmux `get agents` is asked ONCE: the caller's identity, the leads and the
-    D102 stall layer read the same answer; when that fetch fails, each of them sees the failure."""
-    agents: tuple[Agent, ...] | ProjmuxUnavailable | None = None
-    if ctx.pmx is not None and ctx.root is not None:
-        try:
-            agents = ctx.pmx.agents()
-        except ProjmuxUnavailable as exc:
-            agents = exc
-    pane = ctx.pane_caller
-    if pane is not None and agents is not None and pane.pmx is ctx.pmx:
-        caller = pane.resolved(agents).caller
-    else:
-        caller = ctx.caller()
+    """All of `mesh_status`'s I/O (D135). The document is read first; then the host is asked ONCE (`host.observe`)
+    for the pane-side facts: for projmux, `get agents` is asked once and the caller's identity, the leads, the pin
+    facts, the liveness rows and the D102 stall layer read the same answer; when that fetch fails, each of them sees
+    the failure."""
     try:
         doc = ctx.store.read().doc
     except NotInitialized:
         doc = None
-    live: dict[str, tuple[str, ...]] | None = None
-    if isinstance(agents, tuple):
-        live = {}
-        for a in ctx.pmx.live_members(ctx.root, agents=agents):
-            if a.role != "pm":
-                live[a.role] = (*live.get(a.role, ()), a.uid)
-    live_hash = None
-    uid, running = pin.facts(doc, agents if isinstance(agents, tuple) else None)
-    if running:  # R3: only a pinned PM that is Running
-        try:
-            session, _ = ctx.pmx.claude_session(uid)
-        except ProjmuxUnavailable:
-            session = None  # a diagnostic: `unknown`, never a refusal
-        live_hash = layers.session_sha256(session) if session else None  # as the hook stores it (mesh/cli.py)
+    obs = ctx.host.observe(ctx, doc)
+    caller = obs.caller if obs.caller is not None else ctx.caller()
+    live = obs.live
     return view.Snapshot(
         caller=caller,
         doc=doc,
         live=live,
-        agents=agents if isinstance(agents, tuple) else None,
+        pm=obs.pm,
+        pm_offline=obs.pm_offline,
         companions=companions.present(_home(ctx.env), ctx.root) if ctx.root else {},
         launcher=init.launcher_health(ctx.root, PLUGIN_ROOT) if ctx.root else "missing",
         events=tuple(ctx.store.operator_events()) if doc is not None else (),
-        stalls=tuple(status.stalls(doc, agents, ctx.root, ctx.clock(), config_or_defaults(ctx)))
+        stalls=tuple(status.stalls(doc, obs.agents or (), ctx.root, ctx.clock(), config_or_defaults(ctx)))
         if doc and ctx.root and live is not None
         else (),
         metrics=want_metrics,
         roles=init.project_roles(ctx.root) if ctx.root else (),
-        pm_live_hash=live_hash,
+        pm_live_hash=obs.pm_live_hash,
         handoff_mtime=_mtime(ctx.root / HANDOFF) if ctx.root else None,
         now=ctx.clock(),
         onboarding=init.onboarding_facts(ctx.root, verify.child_env(ctx.env)) if ctx.root else None,
         worktrees=_worktrees(ctx.root, ctx.env) if ctx.root else None,
-        liveness=_liveness(ctx, doc, live, agents if isinstance(agents, tuple) else None),
-        liveness_units=liveness.units_installed(ctx.root, ctx.env) if ctx.root and doc is not None else None,
+        liveness=obs.liveness,
+        liveness_units=obs.liveness_units,
+        windows=obs.windows,
+        readiness=obs.readiness,
     )
-
-
-def _liveness(ctx: Context, doc, live, agents: tuple[Agent, ...] | None) -> tuple[dict, ...]:
-    """D143 W3 (PM ruling Q3): read-only rows from the same agents answer; writes nothing, alerts nobody. A
-    `[liveness]` section that does not parse gives the defaults here (a status call is never refused for it)."""
-    if ctx.root is None or ctx.pmx is None or doc is None:
-        return ()
-    try:
-        cfg = liveness.read_config(ctx.root)
-    except MeshError:
-        cfg = LivenessConfig()
-    events = ctx.store.event_lines()
-    return liveness.rows(doc, live, agents, ctx.pmx, ctx.tmux or Tmux(ctx.env), events, ctx.clock(), cfg)
 
 
 def _worktrees(root: Path, env: Mapping[str, str]) -> view.Worktrees | None:
@@ -658,7 +593,7 @@ def work_new(ctx: Context, args: NewArgs) -> dict:
     "pm",
 )
 def work_dispatch(ctx: Context, args: DispatchArgs) -> dict:
-    root, pmx = _adapters(ctx)
+    root, _ = _adapters(ctx)
     item = ctx.store.read().doc.items.get(args.item_id)
     if item is not None and ctx.caller().kind is CallerKind.PM:
         order = dispatch.work_order_path(item)
@@ -715,13 +650,13 @@ def recover(ctx: Context) -> None:
     if ctx.caller().kind is not CallerKind.PM:
         return
     layers.recover_attempting(ctx.store)
-    if ctx.root is not None and ctx.pmx is not None:
+    if ctx.root is not None and ctx.host.panes:
         replay_dispatches(ctx)
     ctx.engine.drain(ctx.clock())
 
 
 def _send_order(ctx: Context, item: Item, action) -> dict:
-    root, pmx = _adapters(ctx)
+    root, host = _adapters(ctx)
     payload = action.payload
     text = dispatch.compose(item, root, payload["message_ref"], git.durable_root(root, ctx.env))  # WO-0063 D2
     why = None
@@ -736,7 +671,7 @@ def _send_order(ctx: Context, item: Item, action) -> dict:
     attempts = view.attempt_log(action)
 
     def attempt(n: int):  # D93: every attempt is recorded on the pending action before the next one
-        sent = pmx.send(payload["target_uid"], payload.get("source_uid") or None, text, payload["message_ref"])
+        sent = host.deliver(payload["target_uid"], payload.get("source_uid") or None, text, payload["message_ref"])
         attempts.append("delivered" if sent.delivered else sent.reason or f"exit {sent.code}")
         actions.annotate(ctx.store, item.id, action.action_id, {"attempts": ",".join(attempts)}, done=sent.delivered)
         return sent
@@ -744,7 +679,7 @@ def _send_order(ctx: Context, item: Item, action) -> dict:
     outcomes = layers.retry(
         attempt,
         retries=cfg.dispatch_retry,
-        transient=lambda s: not s.delivered and projmux.transient(s.reason),
+        transient=lambda s: not s.delivered and host.transient(s.reason),
         backoff_s=cfg.dispatch_backoff_s,
     )
     return {
@@ -762,10 +697,12 @@ def config_or_defaults(ctx: Context) -> Config:
         return Config()
 
 
-def _adapters(ctx: Context) -> tuple[Path, Projmux]:
-    if ctx.root is None or ctx.pmx is None:
-        raise MeshError("this context has no project root or projmux adapter")
-    return ctx.root, ctx.pmx
+def _adapters(ctx: Context) -> tuple[Path, Host]:
+    """The project root and the host that delivers the order. Fails only without a root: a host without a pane layer
+    (the null host) is asked anyway, so an unknown caller reaches its refusal first."""
+    if ctx.root is None:
+        raise MeshError(NO_ADAPTER)
+    return ctx.root, ctx.host
 
 
 @tool(
@@ -818,23 +755,21 @@ def tracker_render(ctx: Context, args: RenderArgs) -> dict:
     "pm",
 )
 def pane_command(ctx: Context, args: PaneCommandArgs) -> dict:
-    root, pmx = _adapters(ctx)
+    _adapters(ctx)
     caller = ctx.caller()
-    pc = pane.PaneCommand(
-        ctx.store,
-        pmx,
-        ctx.tmux or Tmux(ctx.env),
-        root,
-        ctx.env.get(identity.PANE_VAR) or None,
-        ctx.clock(),
+    if caller.kind is not CallerKind.PM:  # the first guard, here so it holds without a pane layer (the null host)
+        rule = layers.caller_rule(caller)  # D141: why the caller is not the PM
+        detail = layers.with_rule(layers.PANE_PM_ONLY, rule)
+        _refuse(ctx, "pane_command", RefusalCode.CALLER_NOT_PM, detail, caller, rule)
+    cfg = config_or_defaults(ctx)
+    return ctx.host.pane_command(
+        ctx,
+        caller,
+        args,
         confirm=lambda: _confirm(ctx, caller, "pane_command"),
-        prove=layers.transcript_prover(root, ctx.env, pmx.claude_session),
-        render_wait_s=config_or_defaults(ctx).pane_render_wait_s,
-        proposal_ttl_s=config_or_defaults(ctx).pane_proposal_ttl_s,
+        render_wait_s=cfg.pane_render_wait_s,
+        proposal_ttl_s=cfg.pane_proposal_ttl_s,
     )
-    if args.propose:
-        return pc.propose(caller, args.role, args.command)
-    return pc.send(caller, args.role, args.command, args.event_id, args.item_id)
 
 
 @tool(

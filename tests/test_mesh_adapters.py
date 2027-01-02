@@ -14,7 +14,7 @@ from _mesh_fakes import Fakes
 sys.path.insert(0, str(ROOT))
 from test_mesh_state import doc_of, item_in  # noqa: E402
 
-from mesh import facts, identity, projmux, runner, tools  # noqa: E402
+from mesh import facts, host_projmux, identity, projmux, runner  # noqa: E402
 from mesh.model import (  # noqa: E402
     NO_FACTS,
     Attempt,
@@ -200,7 +200,7 @@ class IdentityTests(ProjmuxCase):
         return self.fakes.env(PMX_INTERNAL_ACTIVATION_PANE_UID=pane, **extra) if pane else self.fakes.env(**extra)
 
     def resolve(self, pane="pane-me", **extra):
-        return tools.caller_from_env(self.env(pane, **extra), self.root)()
+        return host_projmux.caller_from_env(self.env(pane, **extra), self.root)()
 
     def test_the_pm_label_is_the_pm_and_any_other_role_label_is_a_lead(self):
         self.fakes.agent("me", "pm", self.root, pane="pane-me")
@@ -246,7 +246,7 @@ class ProjmuxFactsTests(ProjmuxCase):
     """The production provider's projmux half: LEAD_AGENT (dispatch) and LEAD_LIVE (start, fail by the PM)."""
 
     def ask(self, needs, item, caller, verb=Verb.START, args=StartArgs()):
-        provider = facts.projmux_facts(self.pmx, self.root)
+        provider = host_projmux.projmux_facts(self.pmx, self.root)
         return provider(frozenset(needs), doc_of(item), Request(verb, caller, args, "t", item.id), Config())
 
     def test_lead_agent_is_the_one_live_member_of_the_items_role(self):

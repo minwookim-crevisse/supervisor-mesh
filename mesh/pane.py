@@ -142,7 +142,7 @@ class PaneCommand:
     def _caller_and_text(self, caller: Caller, role: str, command: str) -> None:
         if caller.kind is not CallerKind.PM:
             rule = layers.caller_rule(caller)  # D141: why the caller is not the PM
-            detail = layers.with_rule("only the PM types into a lead's pane (D84)", rule)
+            detail = layers.with_rule(layers.PANE_PM_ONLY, rule)
             self._refuse(caller, RefusalCode.CALLER_NOT_PM, detail, rule=rule)
         try:
             vet_command(command)

@@ -2,7 +2,7 @@
 
   verdict         may this role=pm caller act as the PM (`verdict`): exactly one live role=pm agent, and it is the
                   pinned one; if not, `NotPm` with the fixed rule (D141, the hook_error code of the same case) and the
-                  refusal text. `layers.proven_caller` asks it for every non-read-only call.
+                  refusal text. `host_projmux.PaneResolver.proven` asks it for every non-read-only call.
   hook            `hook_decision`: what the operator-event hook does with a prompt (an ordinary event of the pinned PM,
                   or the operator's `re-pin <own uid>` from an unpinned role=pm pane), `record_repin` writes the
                   pending re-pin (D117 (1): mesh_init apply decides).

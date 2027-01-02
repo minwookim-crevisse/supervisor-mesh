@@ -23,7 +23,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _helpers import ROOT, slow  # noqa: E402
-from _mesh_fakes import Fakes  # noqa: E402
+from _mesh_fakes import Fakes, projmux_host  # noqa: E402
 
 sys.path.insert(0, str(ROOT))
 from mesh import cli, identity, tools  # noqa: E402
@@ -149,7 +149,7 @@ class PinRun:
         return {"exit": code, "stdout": out.getvalue()}
 
     def call(self, name: str, args: dict) -> dict:
-        ctx = tools.Context.for_project(self.root, self.env(), clock=lambda: CLOCK)
+        ctx = tools.Context.for_project(self.root, self.env(), clock=lambda: CLOCK, host=projmux_host(self.env()))
         return tools.call(ctx, name, args).data
 
     def run(self, path: str) -> dict:

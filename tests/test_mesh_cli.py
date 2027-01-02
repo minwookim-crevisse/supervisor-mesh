@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from _helpers import ROOT
-from _mesh_fakes import Fakes, pin_pm, prompt_payload
+from _mesh_fakes import Fakes, pin_pm, projmux_host, prompt_payload
 
 sys.path.insert(0, str(ROOT))
 from mesh import tools  # noqa: E402
@@ -142,7 +142,7 @@ class EventRecordTests(CliCase):
 
     def test_the_launcher_mesh_init_writes_runs_the_hook(self):
         env = self.env()
-        ctx = tools.Context.for_project(self.root, env)
+        ctx = tools.Context.for_project(self.root, env, host=projmux_host(env))
         plan = tools.call(ctx, "mesh_init", {"stack": "none"}).data["plan_id"]
         self.assertTrue(tools.call(ctx, "mesh_init", {"stack": "none", "apply": True, "plan_id": plan}).ok)
         settings = json.loads((self.root / ".claude" / "settings.json").read_text())

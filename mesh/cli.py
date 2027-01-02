@@ -48,7 +48,6 @@ if sys.version_info < (3, 11):  # before any mesh import (StrEnum, tomllib)
 import argparse  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
-import re  # noqa: E402
 import types  # noqa: E402
 import typing  # noqa: E402
 from dataclasses import MISSING, fields  # noqa: E402
@@ -58,15 +57,27 @@ from pathlib import Path  # noqa: E402
 if __name__ == "__main__":
     sys.path[0] = str(Path(__file__).resolve().parents[1])  # the plugin root, not mesh/
 
-from mesh import git, graph, identity, layers, ledger, liveness, pin, rulings, tools  # noqa: E402
-from mesh.model import Busy, CallerKind, MeshError, NotInitialized  # noqa: E402
-from mesh.projmux import Projmux  # noqa: E402
-from mesh.store import HookRefused, Store  # noqa: E402
-from mesh.tmux import Tmux  # noqa: E402
+from mesh import git, graph, host, layers, ledger, rulings, tools  # noqa: E402
+from mesh.model import Busy, MeshError, NotInitialized  # noqa: E402
+
+try:  # `import a.b`, not `from a import b`: with the file absent only this form raises ModuleNotFoundError
+    import mesh.host_projmux as host_projmux  # noqa: E402
+except ModuleNotFoundError as exc:  # design D-4: ONLY the adapter itself being absent selects the null host
+    if exc.name != "mesh.host_projmux":
+        raise  # the adapter is present but broken (a pane module missing): fail at start, never a silent null host
+    host_projmux = None
 
 
 def _root(env) -> Path:
     return Path(env.get("CLAUDE_PROJECT_DIR") or os.getcwd()).resolve()
+
+
+def _host(env) -> tools.Host:
+    """The host of this process (design 2.5): the projmux adapter, or the null host, said once on stderr."""
+    if host_projmux is None:
+        layers.log(host.NULL_HOST_NOTICE)
+        return tools.NULL_HOST
+    return host_projmux.ProjmuxHost(env)
 
 
 def _plain(tp) -> str:
@@ -262,52 +273,31 @@ def graph_command(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _no_adapter(code: int) -> int:
+    """PM ruling D-1: a pane-only command without the adapter says so once on stderr and does nothing."""
+    layers.log(host.NULL_HOST_NOTICE)
+    return code
+
+
 def liveness_units(env, action: str, yes: bool, dry_run: bool) -> int:
-    """D143 W8, operator only (no MCP tool calls it): print the units; act only with --yes. A refusal: exit 1."""
-    fn = liveness.install if action == "install" else liveness.uninstall
-    try:
-        return fn(_root(env), env, yes=yes, dry_run=dry_run, out=lambda s: sys.stdout.write(s + "\n"))
-    except liveness.LivenessRefused as exc:
-        layers.log(f"refused: {exc.code}: {exc}")  # fixed refusal texts, no value
-        return 1
+    """D143 W8 (the body is the adapter's: `host_projmux.liveness_units`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
+    return host_projmux.liveness_units(_root(env), env, action, yes, dry_run)
 
 
 def liveness_once(env) -> int:
-    """D143 W5: `mesh liveness --once` (what the timer runs): one pass, a one-line JSON summary of counts, exit 0.
-    Only an unparsable `[liveness]` section is an error (exit 2)."""
-    try:
-        summary = liveness.once(_root(env), env, tools.utc_now())
-    except MeshError as exc:
-        layers.log(str(exc))
-        return 2
-    sys.stdout.write(json.dumps(summary, separators=(",", ":")) + "\n")
-    return 0
+    """D143 W5 (the body is the adapter's: `host_projmux.liveness_once`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
+    return host_projmux.liveness_once(_root(env), env)
 
 
 def liveness_report(env, as_json: bool) -> int:
-    """D143 W3: one read-only pass (no events line, no alert, nothing typed). A projmux that cannot answer gives
-    `unknown` rows, never an error; an unparsable `[liveness]` section is a usage error (exit 2)."""
-    root = _root(env)
-    try:
-        cfg = liveness.read_config(root)
-    except MeshError as exc:
-        layers.log(str(exc))
-        return 2
-    store = Store(root / ".mesh")
-    try:
-        doc = store.read().doc
-    except NotInitialized:
-        doc = None
-    pmx = Projmux(env)
-    agents, live = liveness.live_agents(pmx, root)
-    rows = liveness.rows(doc, live, agents, pmx, Tmux(env), store.event_lines(), tools.utc_now(), cfg)
-    if as_json:
-        sys.stdout.write(json.dumps(list(rows), ensure_ascii=False, separators=(",", ":")) + "\n")
-    else:
-        for r in rows:
-            fields_ = (r["role"], r["uid"] or "-", r["state"], r["cause"] or "-", ",".join(r["item_ids"]))
-            sys.stdout.write(" ".join(fields_) + "\n")
-    return 0
+    """D143 W3 (the body is the adapter's: `host_projmux.liveness_report`). Without the adapter: one line, exit 2."""
+    if host_projmux is None:
+        return _no_adapter(2)
+    return host_projmux.liveness_report(_root(env), env, as_json)
 
 
 def call_tool(name: str, ns: argparse.Namespace, env) -> int:
@@ -319,93 +309,23 @@ def call_tool(name: str, ns: argparse.Namespace, env) -> int:
         value = getattr(ns, f.name, None)
         if value is not None:
             args[f.name] = value
-    ctx = tools.Context.for_project(_root(env), env)
+    ctx = tools.Context.for_project(_root(env), env, host=_host(env))
     result = tools.call(ctx, name, args)
     sys.stdout.write(json.dumps(result.data, ensure_ascii=False, separators=(",", ":")) + "\n")
     return 0 if result.ok else 1
 
 
-COORDINATION_KIND = "projmux-coordination"
-_ENVELOPE_START = re.compile(r'\{\s*"kind"\s*:\s*"projmux-coordination"')
-
-
-def is_coordination_envelope(prompt: str) -> bool:
-    """A projmux peer message delivered into the pane as a prompt: a JSON object of kind `projmux-coordination`, or
-    text that starts with that envelope's opening. It is coordination data from another agent, never the operator."""
-    text = prompt.strip()
-    if _ENVELOPE_START.match(text):
-        return True
-    try:
-        data = layers.parse_json(text)
-    except ValueError:
-        return False
-    return isinstance(data, dict) and data.get("kind") == COORDINATION_KIND
-
-
-def operator_prompt(payload) -> str | None:
-    """The prompt of a genuine UserPromptSubmit hook payload, else None (ignored: nothing is recorded). A payload of
-    another hook event, one without a session id, or a coordination envelope is not an operator prompt. A payload
-    that is not an object, or has no string prompt, is a hook error (ValueError)."""
-    if not isinstance(payload, dict):
-        raise ValueError("the hook input is not an object")
-    if payload.get("hook_event_name") != "UserPromptSubmit":
-        return None
-    session = payload.get("session_id")
-    if not isinstance(session, str) or not session:
-        return None
-    prompt = payload.get("prompt")
-    if not isinstance(prompt, str):
-        raise ValueError("no prompt in the hook input")
-    return None if is_coordination_envelope(prompt) else prompt
+COORDINATION_KIND = layers.COORDINATION_KIND  # moved to layers (WO-0107): pure payload parsing, re-exported here
+is_coordination_envelope = layers.is_coordination_envelope
+operator_prompt = layers.operator_prompt
 
 
 def record_event(env, stdin) -> int:
-    root = _root(env)
-    store = Store(root / ".mesh")
-    if not store.initialized():
-        return 0  # not a mesh project (or not initialised yet): nothing to record into
-    at = tools.utc_now()
-    try:
-        payload = layers.parse_json(stdin.read() or "null")
-        prompt = operator_prompt(payload)
-        if prompt is None:
-            return 0
-        pmx = Projmux(env)
-        who = identity.resolve(env, root, pmx)
-        if who.caller.kind is not CallerKind.PM:
-            return 0  # a lead's or an unlabelled pane: never an operator event
-        if not identity.descends_from(os.getpid(), who.claude_pid):  # D96: run by the PM pane's own claude
-            store.append_hook_error(at, "parent_not_pm_claude")
-            return 0
-        if who.live_pms != 1:  # D109: two role=pm agents (a relabelled lead) are never the operator's PM
-            store.append_hook_error(at, "pm_ambiguous")
-            return 0
-        uid = who.caller.agent_uid
-        why, _ = pin.hook_decision(store.read().doc, uid, prompt)
-        if why is None:  # D118: the live session projmux reports for this (pinned, or re-pinning) PM agent
-            why = layers.session_proof(payload, pmx.claude_session, uid)
-        if why is not None:
-            store.append_hook_error(at, why)
-            return 0
-
-        def edit(doc, event):
-            _, kind = pin.hook_decision(doc, uid, prompt)
-            return pin.record_repin(doc, event.id, uid) if kind == "re_pin" else doc
-
-        # D123: a CANDIDATE (Claude writes the transcript entry only after this hook returns); its D110 proof runs
-        # when a tool first cites it. Only the hash of the (D118-checked) session id is kept
-        candidate = layers.session_sha256(payload["session_id"])
-        store.record_operator_event(
-            prompt, at, uid, candidate=candidate, check=lambda doc: pin.hook_decision(doc, uid, prompt)[0], edit=edit
-        )
-    except HookRefused as refused:
-        store.append_hook_error(at, refused.code)
-    except Exception as exc:  # the hook never blocks the prompt
-        try:
-            store.append_hook_error(at, type(exc).__name__)
-        except OSError:
-            pass
-    return 0
+    """The section-9a hook (see the module docstring); the body is the adapter's (`host_projmux.record_event`).
+    Without the adapter it records nothing and exits 0 (the hook never blocks the prompt), after the one line."""
+    if host_projmux is None:
+        return _no_adapter(0)
+    return host_projmux.record_event(_root(env), env, stdin)
 
 
 def main(argv=None, env=None) -> int:

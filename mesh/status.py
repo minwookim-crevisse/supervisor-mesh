@@ -15,8 +15,8 @@ import os
 import re
 from pathlib import Path
 
+from .host import AgentFact, CwdRule, cwd_matches, instant
 from .model import ActionKind, Config, Doc, Item, Phase
-from .projmux import Agent, CwdRule, cwd_matches, instant
 
 ACTIVE = (Phase.RUNNING, Phase.VERIFYING)
 _WILD = re.compile(r"[*?\[]")
@@ -81,7 +81,7 @@ def overlaps(doc: Doc) -> list[dict]:
 
 
 # ---------------------------------------------------------------- D102 stalls
-IDLE = ("idle", "response_complete")
+IDLE = ("idle", "response_complete")  # the interaction kinds a host reports as `AgentFact.idle`
 
 
 def _mtime(path: Path) -> float | None:
@@ -91,7 +91,7 @@ def _mtime(path: Path) -> float | None:
         return None
 
 
-def stalls(doc: Doc, agents: tuple[Agent, ...], root: str | os.PathLike, now: str, cfg: Config) -> list[dict]:
+def stalls(doc: Doc, agents: tuple[AgentFact, ...], root: str | os.PathLike, now: str, cfg: Config) -> list[dict]:
     """Who to nudge, read-only (D102). For each item:
       worker_done          running / verifying: an idle worker of its role (label `worker-of=<role>`) and the item's
                            report file is newer than the lead's last activity: the lead missed the worker finishing
@@ -103,14 +103,14 @@ def stalls(doc: Doc, agents: tuple[Agent, ...], root: str | os.PathLike, now: st
     now_s = instant(now)
     stall_minutes = cfg.stall_minutes
     quiet_s = stall_minutes * 60
-    running = [a for a in agents if a.phase == "Running"]
+    running = [a for a in agents if a.live]
     out: list[dict] = []
 
-    def lead_of(role: str) -> Agent | None:
+    def lead_of(role: str) -> AgentFact | None:
         found = [a for a in running if a.role == role and cwd_matches(a.cwd, root, CwdRule.EXACT)]
         return found[0] if len(found) == 1 else None
 
-    def quiet(lead: Agent) -> bool:
+    def quiet(lead: AgentFact) -> bool:
         at = instant(lead.activity_at)
         return now_s is not None and (at is None or now_s - at >= quiet_s)
 
@@ -130,7 +130,7 @@ def stalls(doc: Doc, agents: tuple[Agent, ...], root: str | os.PathLike, now: st
             workers = [
                 w
                 for w in running
-                if w.worker_of == role and w.interaction in IDLE and cwd_matches(w.cwd, root, CwdRule.UNDER)
+                if w.worker_of == role and w.idle and cwd_matches(w.cwd, root, CwdRule.UNDER)
             ]
             if workers and done is not None and (lead_at is None or done > lead_at):
                 add("worker_done", item, f"lead {role}", report=report, workers=sorted(w.name for w in workers))
